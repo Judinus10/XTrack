@@ -1,6 +1,6 @@
 part of '../main.dart';
-Widget overview(BuildContext c,Store s,List<RowData> records){
-  final balance=s.rows('accounts').where((a)=>a['type']!='Fixed deposit').fold<int>(0,(sum,a)=>sum+s.balance(a));
+Widget overview(BuildContext c,Store s,List<RowData> records,{bool excludeDemo=false}){
+  final balance=s.rows('accounts').where((a)=>a['type']!='Fixed deposit'&&(!excludeDemo||a['demo']!=1)).fold<int>(0,(sum,a)=>sum+s.balance(a));
   return Container(margin:const EdgeInsets.only(bottom:12),padding:const EdgeInsets.all(18),decoration:BoxDecoration(color:const Color(0xff103d2a),borderRadius:BorderRadius.circular(20)),
     child:DefaultTextStyle(style:const TextStyle(color:Colors.white),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       Row(children:[const Expanded(child:Text('Available balance')),IconButton(tooltip:'Show or hide financial amounts',color:Colors.white,icon:Icon(s.pref('hidden','0')=='1'?Icons.visibility_off_outlined:Icons.visibility_outlined),onPressed:()=>guard(c,()=>s.setting('hidden',s.pref('hidden','0')=='1'?'0':'1')))]),
@@ -10,33 +10,82 @@ Widget overview(BuildContext c,Store s,List<RowData> records){
 class Dashboard extends ConsumerWidget{
   const Dashboard({super.key});
   @override Widget build(BuildContext c,WidgetRef ref){
-    final s=ref.watch(storeProvider),now=DateTime.now(),b=buckets('Month');
-    final all=recent(s),monthly=all.where((r)=>within(r['day'],b.first.start,b.last.end)).toList();
-    final habits=s.habits.where((h)=>h['archived']==0&&scheduled(h,now)).toList();
-    final done=habits.where((h)=>logs(s,h).contains(today)).length;
-    final tasks=s.rows('tasks').where((r)=>r['day'].compareTo(today)<=0&&r['completed']==null);
-    final goals=s.rows('goals').where((r)=>r['category']=='Weight loss'?r['current']>r['target']:r['current']<r['target']);
-    final cards=<String,Widget>{
-      'Available balance':overview(c,s,monthly),
-      'Daily overview':panel(c,[heading('Today at a glance'),
-        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.checklist,color:green),title:const Text('Tasks'),subtitle:Text('${tasks.length} pending'),trailing:const Icon(Icons.chevron_right),onTap:()=>open(c,screen('Tasks',const TaskPage()))),
-        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.repeat,color:green),title:const Text('Habits'),subtitle:Text('$done of ${habits.length} complete'),trailing:const Icon(Icons.chevron_right),onTap:()=>open(c,screen('Habits',const HabitPage())))]),
-      'Schedule':panel(c,[heading('Today’s schedule'),if(tasks.isEmpty)note('You’re clear for today.'),for(final t in tasks)taskTile(c,s,t)]),
-      'Cash flow':panel(c,[heading('Cash flow',action:link('Analytics',()=>open(c,const Analytics()))),cashFlow(s,b)]),
-      'Goals':panel(c,[heading('Active goals',action:link('View all',()=>open(c,const GoalPage()))),if(goals.isEmpty)link('Set a goal',()=>edit(c,'Goal')),for(final g in goals.take(3))goalTile(c,s,g)]),
-      'Transactions':panel(c,[heading('Recent transactions'),if(all.isEmpty)note('No transactions yet.'),for(final r in all.take(5))txTile(c,s,r)])
-    };
-    final order=s.pref('cards',cards.keys.join('|')).split('|').where(cards.containsKey).toList();
-    return feed([heading(now.hour<12?'Good morning':now.hour<18?'Good afternoon':'Good evening',action:IconButton(tooltip:'Customize dashboard',icon:const Icon(Icons.tune),onPressed:()=>open(c,CardSettings(cards.keys.toList())))),
-      note('${weekdays[now.weekday-1]}, ${now.day} ${months[now.month-1]} ${now.year}'),
-      panel(c,[heading('Quick actions'),Wrap(spacing:8,runSpacing:4,children:[
-        ActionChip(avatar:const Icon(Icons.north_east,color:red),label:const Text('Expense'),onPressed:()=>edit(c,'Expense')),
-        ActionChip(avatar:const Icon(Icons.checklist,color:green),label:const Text('Task'),onPressed:()=>edit(c,'Task')),
-        ActionChip(avatar:const Icon(Icons.repeat,color:green),label:const Text('Habit'),onPressed:()=>edit(c,'Habit')),
-        ActionChip(avatar:const Icon(Icons.water_drop,color:Colors.blue),label:const Text('Water'),onPressed:()=>entry(c,'Water')),
-        ActionChip(avatar:const Icon(Icons.monitor_weight_outlined),label:const Text('Weight'),onPressed:()=>logWeight(c,s))])]),
-      for(final key in order)cards[key]!]);
+    final s=ref.watch(storeProvider),now=DateTime.now(),week=buckets('Week'),month=buckets('Month');
+    final transactions=recent(s).where((r)=>r['demo']!=1).toList();
+    final monthly=transactions.where((r)=>within(r['day'],month.first.start,month.last.end)).toList();
+    final habits=s.habits.where((h)=>h['demo']!=1&&h['archived']==0&&scheduled(h,now)).toList();
+    final pendingTasks=s.rows('tasks').where((t)=>t['demo']!=1&&t['completed']==null).toList()
+      ..sort((a,b)=>(a['day'] as String).compareTo(b['day'] as String));
+    final doneHabits=habits.where((h)=>logs(s,h).contains(today)).length;
+    final greeting=now.hour<12?'Good morning':now.hour<18?'Good afternoon':'Good evening';
+    return feed([
+      Padding(padding:const EdgeInsets.fromLTRB(4,8,4,14),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+        Text(greeting,style:Theme.of(c).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.w800)),
+        const SizedBox(height:3),Text('${weekdays[now.weekday-1]}, ${now.day} ${months[now.month-1]}',style:Theme.of(c).textTheme.bodyMedium?.copyWith(color:Theme.of(c).colorScheme.onSurfaceVariant)),
+      ])),
+      overview(c,s,monthly,excludeDemo:true),
+      panel(c,[
+        heading('Weekly cash flow',action:link('Analytics',()=>open(c,const Analytics()))),
+        note('Income and expenses for this week'),
+        _dashboardCashFlow(s,week),
+      ]),
+      panel(c,[
+        heading('Today’s habits',action:link('View all',()=>open(c,screen('Habits',const HabitPage())))),
+        if(habits.isNotEmpty)Padding(padding:const EdgeInsets.only(top:4,bottom:8),child:Text('$doneHabits of ${habits.length} complete',style:Theme.of(c).textTheme.bodySmall?.copyWith(color:Theme.of(c).colorScheme.onSurfaceVariant))),
+        if(habits.isEmpty)Padding(padding:const EdgeInsets.only(top:8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          note('No habits are scheduled for today.'),
+          Align(alignment:Alignment.centerLeft,child:TextButton.icon(onPressed:()=>edit(c,'Habit'),icon:const Icon(Icons.add),label:const Text('Create a habit'))),
+        ])),
+        for(var i=0;i<habits.length;i++)...[
+          if(i>0)const Divider(height:1),
+          _dashboardHabit(c,s,habits[i]),
+        ],
+      ]),
+      panel(c,[
+        heading('Tasks',action:link('View all',()=>open(c,screen('Tasks',const TaskPage())))),
+        if(pendingTasks.isEmpty)Padding(padding:const EdgeInsets.only(top:8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+          note('You’re all caught up. Add a task when you need one.'),
+          Align(alignment:Alignment.centerLeft,child:TextButton.icon(onPressed:()=>edit(c,'Task'),icon:const Icon(Icons.add),label:const Text('Add a task'))),
+        ])),
+        for(final task in pendingTasks.take(4))_dashboardTask(c,s,task),
+      ]),
+    ]);
   }
+}
+
+Widget _dashboardHabit(BuildContext c,Store s,RowData habit){
+  final complete=logs(s,habit).contains(today),color=colors[habit['color']]??green;
+  return ListTile(
+    contentPadding:EdgeInsets.zero,
+    leading:CircleAvatar(backgroundColor:color.withAlpha(24),foregroundColor:color,child:Icon(icons[habit['icon']]??Icons.check_circle_outline)),
+    title:Text(habit['name'],maxLines:1,overflow:TextOverflow.ellipsis),
+    subtitle:Text(complete?'Completed today':'Tap to mark today'),
+    trailing:IconButton(
+      tooltip:complete?'Mark incomplete':'Mark complete',
+      onPressed:()=>guard(c,()=>s.log(habit['id'],today)),
+      icon:Icon(complete?Icons.check_circle:Icons.radio_button_unchecked,color:complete?green:null),
+    ),
+    onTap:()=>guard(c,()=>s.log(habit['id'],today)),
+  );
+}
+
+Widget _dashboardCashFlow(Store s,List<Bucket> week){
+  if(s.pref('hidden','0')=='1')return note('Balances hidden');
+  List<double> values(String kind)=>[for(final day in week)
+    total(s.rows('transactions').where((r)=>r['demo']!=1&&r['kind']==kind&&within(r['day'],day.start,day.end)),kind)/100];
+  return bars([for(final day in week)day.label],[values('Income'),values('Expense')],['Income','Expenses'],[green,red]);
+}
+
+Widget _dashboardTask(BuildContext c,Store s,RowData task){
+  final late=(task['day'] as String).compareTo(today)<0;
+  return ListTile(
+    contentPadding:EdgeInsets.zero,
+    leading:Checkbox(value:false,onChanged:(_)=>guard(c,()=>s.change('tasks',task['id'],{'completed':today}))),
+    title:Text(task['name'],maxLines:1,overflow:TextOverflow.ellipsis),
+    subtitle:Text('${late?'Overdue':'Due'} · ${task['day']}',style:TextStyle(color:late?red:null)),
+    trailing:const Icon(Icons.chevron_right),
+    onTap:()=>edit(c,'Task',task),
+  );
 }
 class Finance extends ConsumerStatefulWidget{
   const Finance({super.key});
