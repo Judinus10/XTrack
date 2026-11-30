@@ -31,10 +31,31 @@ class _BootstrapState extends State<Bootstrap>{
   @override Widget build(BuildContext context)=>FutureBuilder(future:ready,builder:(c,s){
     if(s.connectionState==ConnectionState.done && !s.hasError) return ProviderScope(
       overrides:[storeProvider.overrideWith((_)=>store)],child:const XTrack());
-    return MaterialApp(home:Scaffold(body:Center(child:s.hasError?
-      Column(mainAxisSize:MainAxisSize.min,children:[const Text('Could not open XTrack'),Text('${s.error}'),TextButton(onPressed:()=>setState(()=>ready=store.init()),child:const Text('Retry'))]):
-      const Column(mainAxisSize:MainAxisSize.min,children:[Icon(Icons.insights,size:52,color:green),Text('XTrack',style:TextStyle(fontSize:28,fontWeight:FontWeight.bold)),SizedBox(height:16),SizedBox(width:96,child:LinearProgressIndicator(color:green))]))));
+    return MaterialApp(debugShowCheckedModeBanner:false,theme:appearance(Brightness.light),home:BootstrapScreen(
+      hasError:s.hasError,error:s.hasError?'${s.error}':null,onRetry:()=>setState(()=>ready=store.init())));
   });
+}
+class BootstrapScreen extends StatelessWidget{
+  const BootstrapScreen({super.key,required this.hasError,this.error,required this.onRetry});
+  final bool hasError;final String? error;final VoidCallback onRetry;
+  @override Widget build(BuildContext c)=>Scaffold(backgroundColor:const Color(0xfff7f8f6),body:SafeArea(child:Column(children:[
+    Expanded(child:Center(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      SizedBox(width:84,height:84,child:Stack(alignment:Alignment.center,children:[
+        const SizedBox.expand(child:CircularProgressIndicator(strokeWidth:2.5,backgroundColor:Color(0xffdcebe1),valueColor:AlwaysStoppedAnimation<Color>(green))),
+        const Icon(Icons.explore_outlined,size:34,color:green)
+      ])),
+      const SizedBox(height:28),
+      const Text('XTrack',style:TextStyle(fontSize:30,fontWeight:FontWeight.w800,color:Color(0xff17231b))),
+      const SizedBox(height:18),
+      Text(hasError?'Could not open XTrack':'Getting your day ready',style:const TextStyle(fontSize:19,fontWeight:FontWeight.w700,color:Color(0xff17231b))),
+      const SizedBox(height:8),
+      Text(hasError?'Your private workspace could not be opened.':'Opening your private workspace',style:const TextStyle(fontSize:14,color:Color(0xff65736a)),textAlign:TextAlign.center),
+      if(hasError&&error!=null)Padding(padding:const EdgeInsets.fromLTRB(28,12,28,0),child:Text(error!,style:const TextStyle(fontSize:11,color:Color(0xff89938d)),textAlign:TextAlign.center,maxLines:3,overflow:TextOverflow.ellipsis)),
+      if(hasError)Padding(padding:const EdgeInsets.only(top:20),child:FilledButton.icon(onPressed:onRetry,icon:const Icon(Icons.refresh),label:const Text('Retry')))
+      else const Padding(padding:EdgeInsets.only(top:32),child:SizedBox(width:150,child:LinearProgressIndicator(minHeight:4,color:green,backgroundColor:Color(0xffdcebe1))))
+    ]))),
+    const Padding(padding:EdgeInsets.symmetric(horizontal:20,vertical:18),child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[Icon(Icons.shield_outlined,size:19,color:green),SizedBox(width:9),Text('Your data stays on this device',style:TextStyle(fontSize:13,color:Color(0xff53645a))) ]))
+  ])));
 }
 const green=Color(0xff16a34a), accent=Color(0xff22c55e), red=Color(0xffdc4047);
 ThemeData appearance(Brightness b){

@@ -252,7 +252,7 @@ class CardSettings extends ConsumerWidget{
 }
 class BinPage extends ConsumerWidget{
   const BinPage({super.key});
-  @override Widget build(BuildContext c,WidgetRef ref){final s=ref.watch(storeProvider),rows=s.rows('deleted_records');return screen('Recycle bin',feed([note('Deleted entries can be restored for 30 days.'),if(rows.isEmpty)note('The recycle bin is empty.'),for(final r in rows)ListTile(title:Text(r['title']),subtitle:Text(r['removed']),trailing:Wrap(mainAxisSize:MainAxisSize.min,children:[TextButton.icon(onPressed:()=>guard(c,()=>s.recover(r)),icon:const Icon(Icons.restore),label:const Text('Restore')),IconButton(tooltip:'Permanently delete',icon:const Icon(Icons.delete_forever),onPressed:()async{if(await confirm(c,'Permanently delete?','This entry cannot be recovered.')&&c.mounted)await guard(c,()=>s.remove('deleted_records',r['id']));})]))]));}
+  @override Widget build(BuildContext c,WidgetRef ref){final s=ref.watch(storeProvider),rows=s.rows('deleted_records');return screen('Recycle bin',feed([note('Deleted entries can be restored for 30 days.'),if(rows.isEmpty)note('The recycle bin is empty.'),for(final r in rows)ListTile(title:Text(r['title']),subtitle:Text(r['removed']),trailing:Row(mainAxisSize:MainAxisSize.min,children:[TextButton.icon(onPressed:()=>guard(c,()=>s.recover(r)),icon:const Icon(Icons.restore),label:const Text('Restore')),IconButton(tooltip:'Permanently delete',icon:const Icon(Icons.delete_forever),onPressed:()async{if(await confirm(c,'Permanently delete?','This entry cannot be recovered.')&&c.mounted)await guard(c,()=>s.remove('deleted_records',r['id']));})]))]));}
 }
 class ReportsPage extends ConsumerStatefulWidget{
   const ReportsPage({super.key});

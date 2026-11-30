@@ -125,7 +125,7 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage>{
           if(!finished)Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:()=>addSet(s,widget.sessionId,ex['id'],sets),icon:const Icon(Icons.add),label:const Text('Add set')))
         ]);
       })
-    ]))),bottomNavigationBar:finished?null:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(16,8,16,12),child:Row(children:[Expanded(child:OutlinedButton(onPressed:busy?null:saveProgress,child:const Text('Save progress'))),const SizedBox(width:10),Expanded(child:FilledButton.icon(onPressed:busy?null:finish,icon:const Icon(Icons.check),label:const Text('Finish')))])));
+    ])),bottomNavigationBar:finished?null:SafeArea(top:false,child:Padding(padding:const EdgeInsets.fromLTRB(16,8,16,12),child:Row(children:[Expanded(child:OutlinedButton(onPressed:busy?null:saveProgress,child:const Text('Save progress'))),const SizedBox(width:10),Expanded(child:FilledButton.icon(onPressed:busy?null:finish,icon:const Icon(Icons.check),label:const Text('Finish')))]))));
   }
 }
 
