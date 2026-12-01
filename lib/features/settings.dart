@@ -42,20 +42,23 @@ Future<void> remindersEnabled(BuildContext c,Store s,bool value)=>guard(c,()asyn
 class ReminderPage extends ConsumerWidget{
   const ReminderPage({super.key});
   @override Widget build(BuildContext c,WidgetRef ref){
-    final s=ref.watch(storeProvider),items=s.rows('reminders');
-    return Scaffold(appBar:AppBar(title:const Text('Reminders')),body:SafeArea(child:feed([
-      SwitchListTile(title:const Text('Local reminders'),value:s.pref('notifications','0')=='1',onChanged:(v)=>remindersEnabled(c,s,v)),
-      link('Add custom reminder',()=>customReminder(c,s)),for(final r in s.rows('custom_reminders'))ListTile(title:Text(r['name']),subtitle:Text('${r['day']} · ${clock(c,r['minute'])}'),trailing:IconButton(icon:const Icon(Icons.delete_outline),onPressed:()=>guard(c,()=>s.remove('custom_reminders',r['id'])))),if(s.reminderError!=null)note(s.reminderError!),if(items.isEmpty)note('Choose a reminder time when editing a task or habit.'),
+    final s=ref.watch(storeProvider),items=s.rows('reminders'),custom=s.rows('custom_reminders');
+    return Scaffold(appBar:AppBar(title:const Text('Reminder schedule')),body:SafeArea(child:feed([
+      panel(c,[heading('Stay on schedule'),note('Manage alerts for tasks, habits, and personal reminders.'),SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Local reminders'),subtitle:const Text('Show notifications on this device'),value:s.pref('notifications','0')=='1',onChanged:(v)=>remindersEnabled(c,s,v)),if(s.reminderError!=null)note(s.reminderError!)]),
+      panel(c,[heading('Custom reminders'),if(custom.isEmpty)note('No custom reminders yet.'),for(final r in custom)ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.alarm_outlined,color:green),title:Text(r['name']),subtitle:Text('${r['day']} · ${clock(c,r['minute'])}'),trailing:IconButton(tooltip:'Delete reminder',icon:const Icon(Icons.delete_outline),onPressed:()=>guard(c,()=>s.remove('custom_reminders',r['id'])))),OutlinedButton.icon(onPressed:()=>customReminder(c,s),icon:const Icon(Icons.add),label:const Text('Add custom reminder'))]),
+      panel(c,[heading('Task and habit reminders'),if(items.isEmpty)note('Set a reminder time while editing a task or habit.'),
       for(final r in items)Builder(builder:(_){
         final habit=r['habit']!=null,kind=habit?'Habit':'Task';
         final row=s.rows(habit?'habits':'tasks').firstWhere((v)=>v['id']==(r['habit']??r['task']));
         final time=TimeOfDay(hour:(r['minute'] as int)~/60,minute:(r['minute'] as int)%60);
-        return ListTile(title:Text(row['name']),subtitle:Text('$kind · ${time.format(c)}${row['archived']==1||row['completed']!=null?' · inactive':''}'),onTap:()=>edit(c,kind,row));
-      })])));
+        return ListTile(contentPadding:EdgeInsets.zero,leading:Icon(habit?Icons.repeat:Icons.task_alt,color:green),title:Text(row['name']),subtitle:Text('$kind · ${time.format(c)}${row['archived']==1||row['completed']!=null?' · inactive':''}'),trailing:const Icon(Icons.chevron_right),onTap:()=>edit(c,kind,row));
+      })]),
+    ]))));
   }
 }
 class SettingsPage extends ConsumerStatefulWidget{
-  const SettingsPage({super.key});
+  const SettingsPage({super.key,this.security=false});
+  final bool security;
   @override ConsumerState<SettingsPage> createState()=>_SettingsState();
 }
 class _SettingsState extends ConsumerState<SettingsPage>{
@@ -99,7 +102,7 @@ class _SettingsState extends ConsumerState<SettingsPage>{
       await s.restore(decoded);
     }else{
       if(await prompt(context,'Confirm backup passphrase',secret:true)!=pass)throw StateError('Passphrases did not match');
-      final encrypted=await Vault.seal(pass,{'version':6,'data':s.data});
+      final encrypted=await Vault.seal(pass,{'version':5,'data':s.data});
       if(encrypted.length>32*1024*1024)throw StateError('Backup exceeds 32 MB');
       if(await Vault.device.invokeMethod<bool>('save',encrypted)!=true)return;
     }
@@ -109,22 +112,25 @@ class _SettingsState extends ConsumerState<SettingsPage>{
     final s=ref.watch(storeProvider);
     Widget setting(String title,String key,List<String> options,String fallback)=>ListTile(title:Text(title),trailing:DropdownButton<String>(
       value:s.pref(key,fallback),items:[for(final o in options)DropdownMenuItem(value:o,child:Text(o))],onChanged:(v)=>run(()=>s.setting(key,v!))));
-    return Scaffold(appBar:AppBar(title:const Text('Settings')),body:SafeArea(child:AbsorbPointer(absorbing:busy,child:feed([
+    return Scaffold(appBar:AppBar(title:Text(widget.security?'Security & backup':'App preferences')),body:SafeArea(child:AbsorbPointer(absorbing:busy,child:feed([
       if(busy)const LinearProgressIndicator(),
+      if(!widget.security)...[
       panel(c,[heading('Appearance'),setting('Theme','theme',['system','light','dark'],'system'),setting('Currency label','currency',['LKR','USD','EUR','GBP','INR'],'LKR'),note('Changing the label keeps the recorded amounts.')]),
-      panel(c,[heading('Reminders'),setting('Snooze minutes','snooze',['5','10','15','30','60'],'10'),SwitchListTile(title:const Text('Enable reminders'),value:s.pref('notifications','0')=='1',onChanged:(v)=>run(()=>remindersEnabled(c,s,v))),if(s.reminderError!=null)note(s.reminderError!)]),
-      panel(c,[heading('Security'),SwitchListTile(title:const Text('Application pattern'),value:s.hasPin,onChanged:(v)=>run(()=>pin(s,v))),
+      panel(c,[heading('Reminder behavior'),setting('Snooze minutes','snooze',['5','10','15','30','60'],'10'),note('Choose how long a reminder waits before it can alert you again.')]),
+      ] else ...[
+      panel(c,[heading('App lock'),SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Application pattern'),subtitle:const Text('Require your pattern to open XTrack'),value:s.hasPin,onChanged:(v)=>run(()=>pin(s,v))),
         if(s.hasPin)...[link('Change pattern',()=>run(()=>pin(s,true))),SwitchListTile(title:const Text('Biometric unlock'),value:s.bio,onChanged:(v)=>run(()async {
           if(!await verify(s))return;
           if(v&&!await Vault.biometric())throw StateError('Biometric verification failed');
           await Vault.storage.write(key:'bio',value:v?'1':'0');s.bio=v;await s.refresh();
         }))]]),
-      panel(c,[heading('Local data'),ListTile(leading:const Icon(Icons.file_upload_outlined),title:const Text('Export encrypted backup'),onTap:()=>run(()=>backup(s,false))),
-        ListTile(leading:const Icon(Icons.file_download_outlined),title:const Text('Restore encrypted backup'),onTap:()=>run(()=>backup(s,true))),
-        ListTile(title:const Text('Reset application data',style:TextStyle(color:red)),onTap:()=>run(()async{
+      panel(c,[heading('Encrypted backup'),note('Protect a copy of your records with a passphrase.'),ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.file_upload_outlined),title:const Text('Export encrypted backup'),subtitle:const Text('Save a protected copy'),onTap:()=>run(()=>backup(s,false))),
+        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.file_download_outlined),title:const Text('Restore encrypted backup'),subtitle:const Text('Replace records from a backup'),onTap:()=>run(()=>backup(s,true))),
+        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.delete_forever_outlined,color:red),title:const Text('Reset application data',style:TextStyle(color:red)),subtitle:const Text('Delete records and preferences on this device'),onTap:()=>run(()async{
           if(!await verify(s)||!c.mounted||!await confirm(c,'Reset XTrack?','Delete all records, preferences, PIN and reminders on this device?'))return;
           await s.reset();for(final k in ['bio','attempts','pin']){await Vault.storage.delete(key:k);}s.hasPin=false;s.bio=false;await s.refresh();
         }))]),
+      ],
       panel(c,[heading('XTrack'),note('Version 3.0.0 · Offline personal tracker')])] ))));
   }
 }

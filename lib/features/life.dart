@@ -213,11 +213,37 @@ class _JournalEditorState extends ConsumerState<JournalEditor>{
 class MoreHub extends StatelessWidget{
   const MoreHub({super.key});
   @override Widget build(BuildContext c)=>feed([
-    panel(c,[heading('Insights'),destination(c,'Analytics',Icons.bar_chart,const Analytics()),destination(c,'Reports and exports',Icons.file_download_outlined,const ReportsPage())]),
-    panel(c,[heading('Reminders'),destination(c,'Reminder schedule',Icons.notifications_none,const ReminderPage()),destination(c,'Reminder settings',Icons.alarm_outlined,const SettingsPage())]),
-    panel(c,[heading('Data and app'),destination(c,'Recycle bin',Icons.restore_from_trash,const BinPage()),destination(c,'Settings, security and backup',Icons.settings_outlined,const SettingsPage())])
+    Padding(padding:const EdgeInsets.fromLTRB(4,8,4,14),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+      Text('Tools & settings',style:Theme.of(c).textTheme.headlineSmall?.copyWith(fontWeight:FontWeight.w800)),
+      const SizedBox(height:4),Text('Reports, reminders, privacy and app controls',style:Theme.of(c).textTheme.bodyMedium?.copyWith(color:Theme.of(c).colorScheme.onSurfaceVariant)),
+    ])),
+    panel(c,[heading('Insights'),
+      _moreEntry(c,'Analytics','Explore money and activity trends',Icons.bar_chart,const Analytics()),
+      const Divider(height:1),
+      _moreEntry(c,'Reports & exports','Create PDF summaries or export transactions',Icons.description_outlined,const ReportsPage()),
+    ]),
+    panel(c,[heading('Reminders'),
+      _moreEntry(c,'Reminder schedule','Manage task, habit and custom reminders',Icons.notifications_none,const ReminderPage()),
+    ]),
+    panel(c,[heading('Data & privacy'),
+      _moreEntry(c,'Security & backup','Pattern lock, biometrics and encrypted backups',Icons.shield_outlined,const SettingsPage(security:true)),
+      const Divider(height:1),
+      _moreEntry(c,'Recycle bin','Restore recently deleted records',Icons.delete_outline,const BinPage()),
+    ]),
+    panel(c,[heading('Personalize'),
+      _moreEntry(c,'App preferences','Theme, currency and reminder snooze',Icons.tune,const SettingsPage()),
+    ]),
+    Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Row(mainAxisAlignment:MainAxisAlignment.center,children:[const Icon(Icons.eco_outlined,size:17,color:green),const SizedBox(width:8),Text('Your records stay on this device',style:Theme.of(c).textTheme.bodySmall)])),
   ]);
 }
+Widget _moreEntry(BuildContext c,String title,String detail,IconData icon,Widget page)=>ListTile(
+  contentPadding:EdgeInsets.zero,
+  leading:CircleAvatar(backgroundColor:green.withAlpha(22),foregroundColor:green,child:Icon(icon)),
+  title:Text(title,style:const TextStyle(fontWeight:FontWeight.w600)),
+  subtitle:Text(detail,maxLines:2,overflow:TextOverflow.ellipsis),
+  trailing:const Icon(Icons.chevron_right),
+  onTap:()=>open(c,page),
+);
 class SearchRecords extends ConsumerStatefulWidget{const SearchRecords({super.key});@override ConsumerState<SearchRecords> createState()=>_SearchState();}
 class _SearchState extends ConsumerState<SearchRecords>{
   String query='';
@@ -290,7 +316,23 @@ class CardSettings extends ConsumerWidget{
 }
 class BinPage extends ConsumerWidget{
   const BinPage({super.key});
-  @override Widget build(BuildContext c,WidgetRef ref){final s=ref.watch(storeProvider),rows=s.rows('deleted_records');return screen('Recycle bin',feed([note('Deleted entries can be restored for 30 days.'),if(rows.isEmpty)note('The recycle bin is empty.'),for(final r in rows)ListTile(title:Text(r['title']),subtitle:Text(r['removed']),trailing:Wrap(mainAxisSize:MainAxisSize.min,children:[TextButton.icon(onPressed:()=>guard(c,()=>s.recover(r)),icon:const Icon(Icons.restore),label:const Text('Restore')),IconButton(tooltip:'Permanently delete',icon:const Icon(Icons.delete_forever),onPressed:()async{if(await confirm(c,'Permanently delete?','This entry cannot be recovered.')&&c.mounted)await guard(c,()=>s.remove('deleted_records',r['id']));})]))]));}
+  @override Widget build(BuildContext c,WidgetRef ref){
+    final s=ref.watch(storeProvider),rows=s.rows('deleted_records');
+    return screen('Recycle bin',feed([
+      Container(margin:const EdgeInsets.only(bottom:12),padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:green.withAlpha(18),borderRadius:BorderRadius.circular(18)),child:const Row(children:[Icon(Icons.info_outline,color:green),SizedBox(width:12),Expanded(child:Text('Deleted records stay here for 30 days. Restore an item to return it to its original section.'))])),
+      if(rows.isEmpty)panel(c,[const SizedBox(height:14),const Icon(Icons.delete_sweep_outlined,size:42,color:green),const SizedBox(height:8),Text('Your recycle bin is empty',textAlign:TextAlign.center,style:Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)),note('Deleted records will appear here for up to 30 days.')]),
+      if(rows.isNotEmpty)heading('Recently deleted · ${rows.length}'),
+      for(final r in rows)Builder(builder:(_){
+        final removed=DateTime.tryParse(r['removed']??'')??DateTime.now();
+        final left=(30-DateTime.now().difference(removed).inDays).clamp(0,30);
+        return panel(c,[
+          Row(children:[CircleAvatar(backgroundColor:green.withAlpha(20),foregroundColor:green,child:const Icon(Icons.description_outlined)),const SizedBox(width:10),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(r['title'],style:const TextStyle(fontWeight:FontWeight.w700)),Text('${r['source']} · Deleted ${r['removed']} · $left days left',style:Theme.of(c).textTheme.bodySmall)]))]),
+          const SizedBox(height:8),
+          Row(children:[Expanded(child:OutlinedButton.icon(onPressed:()=>guard(c,()=>s.recover(r)),icon:const Icon(Icons.restore),label:const Text('Restore'))),const SizedBox(width:8),IconButton.filledTonal(tooltip:'Permanently delete',onPressed:()async{if(await confirm(c,'Permanently delete?','This entry cannot be recovered.')&&c.mounted)await guard(c,()=>s.remove('deleted_records',r['id']));},icon:const Icon(Icons.delete_forever_outlined))]),
+        ]);
+      }),
+    ]));
+  }
 }
 class ReportsPage extends ConsumerStatefulWidget{
   const ReportsPage({super.key});
@@ -314,7 +356,16 @@ class _ReportsState extends ConsumerState<ReportsPage>{
       }
       await Vault.device.invokeMethod<bool>('report',{'name':'XTrack-${dayKey(range.end)}.${pdf?'pdf':'csv'}','mime':pdf?'application/pdf':'text/csv','bytes':bytes});
     }
-    return screen('Reports',feed([link('${dayKey(range.start)} – ${dayKey(range.end)}',()async{final v=await showDateRangePicker(context:c,firstDate:DateTime(1900),lastDate:DateTime.now(),initialDateRange:range);if(v!=null)setState(()=>range=v);}),metricGrid(c,summary),link('Import transaction CSV',()=>guard(c,()=>importCsv(c,s))),link('Export summary PDF',()=>guard(c,()=>export(true))),link('Export transactions CSV',()=>guard(c,()=>export(false)))]));
+    return screen('Reports & exports',feed([
+      panel(c,[heading('Report period'),ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.calendar_month_outlined,color:green),title:Text('${dayKey(range.start)} – ${dayKey(range.end)}'),subtitle:const Text('Tap to choose another date range'),trailing:const Icon(Icons.chevron_right),onTap:()async{final v=await showDateRangePicker(context:c,firstDate:DateTime(1900),lastDate:DateTime.now(),initialDateRange:range);if(v!=null)setState(()=>range=v);})]),
+      metricGrid(c,summary),
+      panel(c,[heading('Export'),
+        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.picture_as_pdf_outlined,color:red),title:const Text('Summary report'),subtitle:const Text('Save a PDF overview for this period'),trailing:const Icon(Icons.chevron_right),onTap:()=>guard(c,()=>export(true))),
+        const Divider(height:1),
+        ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.table_view_outlined,color:green),title:const Text('Transactions CSV'),subtitle:const Text('Export transactions for spreadsheets or backup'),trailing:const Icon(Icons.chevron_right),onTap:()=>guard(c,()=>export(false))),
+      ]),
+      panel(c,[heading('Import'),ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.file_upload_outlined,color:green),title:const Text('Import transaction CSV'),subtitle:const Text('Use a CSV exported from XTrack'),trailing:const Icon(Icons.chevron_right),onTap:()=>guard(c,()=>importCsv(c,s)))]),
+    ]));
   }
 }
 class CheckItems extends ConsumerWidget{

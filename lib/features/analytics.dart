@@ -66,13 +66,16 @@ class _AnalyticsState extends ConsumerState<Analytics>{
     final due=[for(final p in b)s.rows('tasks').where((r)=>r['completed']==null&&within(r['day'],p.start,p.end)).length.toDouble()];
     final goals=s.rows('goals').where((r)=>within(r['day'],b.first.start,b.last.end)).toList();
     return Scaffold(appBar:AppBar(title:const Text('Analytics')),body:SafeArea(child:feed([
-      filters(['Week','Month','Year'],period,(v)=>setState(()=>period=v)),const SizedBox(height:12),
-      panel(c,[heading('Income vs expenses'),cashFlow(s,b)]),metricGrid(c,{'Income':s.money(total(records,'Income')),'Expenses':s.money(total(records,'Expense')),'Savings':s.money(total(records,'Income')-total(records,'Expense')),'Transactions':'${records.length}'}),panel(c,[heading('Expenses by category'),donut(s,records)]),
-      panel(c,[heading('Balance trend'),if(s.pref('hidden','0')=='1')note('Balances hidden') else if(spots.every((p)=>p.y==0)&&records.isEmpty)note('No balance activity yet.') else ...[
+      panel(c,[heading('Time period'),filters(['Week','Month','Year'],period,(v)=>setState(()=>period=v))]),
+      metricGrid(c,{'Income':s.money(total(records,'Income')),'Expenses':s.money(total(records,'Expense')),'Savings':s.money(total(records,'Income')-total(records,'Expense')),'Transactions':'${records.length}'}),
+      panel(c,[heading('Income vs expenses'),note('Compare money coming in and going out.'),cashFlow(s,b)]),
+      panel(c,[heading('Expenses by category'),note('See which categories account for your spending.'),donut(s,records)]),
+      panel(c,[heading('Balance trend'),if(s.pref('hidden','0')=='1')note('Balances hidden') else if(spots.isEmpty||(spots.every((p)=>p.y==0)&&records.isEmpty))note('No balance activity in this period.') else ...[
         note('Closing balance · ${s.money((spots.last.y*100).round())}'),
-        SizedBox(height:145,child:LineChart(LineChartData(minX:0,maxX:(b.length-1).toDouble(),titlesData:axis(labels),gridData:const FlGridData(show:false),borderData:FlBorderData(show:false),lineBarsData:[LineChartBarData(spots:spots,color:green,barWidth:3,dotData:const FlDotData(show:true))])))] ]),
-      panel(c,[heading('Habit completions'),bars(labels,[habits],['Check-ins'],[green])]),
-      panel(c,[heading('Task completion'),bars(labels,[done,due],['Completed','Pending due'],[green,Colors.blueGrey])]),
-      panel(c,[heading('Goals due this period'),if(goals.isEmpty)note('No goals due this period.'),for(final g in goals)goalTile(c,s,g)])])));
+        SizedBox(height:155,child:LineChart(LineChartData(minX:0,maxX:(b.length-1).toDouble(),titlesData:axis(labels),gridData:const FlGridData(show:false),borderData:FlBorderData(show:false),lineBarsData:[LineChartBarData(spots:spots,color:green,barWidth:3,dotData:const FlDotData(show:true),belowBarData:BarAreaData(show:true,color:green.withAlpha(22)))])))] ]),
+      panel(c,[heading('Habit completions'),note('Completed habit check-ins by period.'),bars(labels,[habits],['Check-ins'],[green])]),
+      panel(c,[heading('Task completion'),note('Completed and pending tasks by period.'),bars(labels,[done,due],['Completed','Pending due'],[green,Colors.blueGrey])]),
+      panel(c,[heading('Goals due this period'),if(goals.isEmpty)note('No goals due in this period.'),for(final g in goals)goalTile(c,s,g)]),
+    ])));
   }
 }
