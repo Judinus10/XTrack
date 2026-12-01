@@ -15,7 +15,6 @@ Future<void> addMenu(BuildContext c,int index,DateTime date)async{
   final kind=await choose(c,'Quick Add',options[index]);if(kind==null||!c.mounted)return;
   final s=storeOf(c);
   if(kind=='Log weight'){await logWeight(c,s);return;}
-  if(kind=='Workout'){await open<void>(c,const WorkoutHub());return;}
   if(kind=='Custom reminder'){await customReminder(c,s);return;}
   if(kind=='Account'){
     final type=await choose(c,'Account type',['Cash','Bank account','Savings account','Digital wallet','Fixed deposit']);
@@ -28,10 +27,11 @@ Future<void> addMenu(BuildContext c,int index,DateTime date)async{
 String tableFor(String kind)=>switch(kind){'Budget'=>'budgets','Asset'=>'valuations','Project'=>'projects',_=>'personal_logs'};
 Future<void> entry(BuildContext c,String kind,[RowData? r])async{
   if(kind=='Journal'){await open<void>(c,JournalEditor(row:r));return;}
-  if(kind=='Water'){await waterLog(c,storeOf(c),record:r);return;}
   await guard(c,()async{
   final s=storeOf(c),budget=kind=='Budget',asset=kind=='Asset',project=kind=='Project';
-  final day=r?['day']??(budget&&r!=null?"${r['month']}-01":today);
+  final date=await showDatePicker(context:c,initialDate:DateTime.parse(r?['day']??(budget&&r!=null?"${r['month']}-01":today)),firstDate:DateTime(1900),lastDate:DateTime(2200));
+  if(date==null||!c.mounted)return;
+  final day=dayKey(date);
   Future<int?> number(String title,String key)async{
     final str=await prompt(c,title,initial:r==null?'':decimal(r[key]));if(str==null)return null;
     final n=minor(str);if(n==null||n<0)throw StateError('Enter a non-negative number');return n;
@@ -44,7 +44,7 @@ Future<void> entry(BuildContext c,String kind,[RowData? r])async{
     if(amount==0)throw StateError('Limit must be positive');
     row={'month':day.substring(0,7),'category':category,'amount':amount};
   }else{
-    final name=kind=='Sleep'?(r?['name']??'Sleep'):await prompt(c,kind=='Journal'?'Journal title':kind=='Mood'?'How did you feel?':'$kind name',initial:r?['name']??(units[kind]?.isNotEmpty==true?kind:''));if(name==null||!c.mounted)return;
+    final name=await prompt(c,kind=='Journal'?'Journal title':kind=='Mood'?'How did you feel?':'$kind name',initial:r?['name']??(units[kind]?.isNotEmpty==true?kind:''));if(name==null||!c.mounted)return;
     if(name.isEmpty)throw StateError('Enter a name');
     if(asset){
       final type=await choose(c,'Asset type',['Stocks','Gold','Unit trust','Property','Vehicle','Other']);if(type==null||!c.mounted)return;
@@ -54,7 +54,7 @@ Future<void> entry(BuildContext c,String kind,[RowData? r])async{
     }else{
       int? quantity=0;
       if(units[kind]?.isNotEmpty==true){quantity=await number('Amount in ${units[kind]}','quantity');if(quantity==null||!c.mounted)return;if(quantity==0)throw StateError('Amount must be positive');}
-      final notes=kind=='Sleep'&&r==null?'':await prompt(c,'Notes (optional)',initial:r?['notes']??'');if(notes==null)return;
+      final notes=await prompt(c,'Notes (optional)',initial:r?['notes']??'');if(notes==null)return;
       row={'name':name,'day':day,'notes':notes,if(!project)'kind':kind,if(!project)'quantity':quantity};
     }
   }
@@ -89,20 +89,94 @@ class ProjectDetail extends ConsumerWidget{
     ])));
   }
 }
-class Planner extends ConsumerWidget{
-  const Planner(this.date,this.select,{super.key});final DateTime date;final ValueChanged<DateTime> select;
-  @override Widget build(BuildContext c,WidgetRef ref){
-    final s=ref.watch(storeProvider),day=dayKey(date),mon=shift(date,1-date.weekday);
-    final tasks=s.rows('tasks').where((r)=>r['day']==day).toList()..sort((a,b)=>((a['startMinute']??1440) as int).compareTo(b['startMinute']??1440));
-    return feed([heading('${months[date.month-1]} ${date.year}',action:link('Today',()=>select(DateTime.now()))),
-      Row(children:[IconButton(tooltip:'Previous week',icon:const Icon(Icons.chevron_left),onPressed:()=>select(shift(date,-7))),Expanded(child:Text(day,textAlign:TextAlign.center)),IconButton(tooltip:'Next week',icon:const Icon(Icons.chevron_right),onPressed:()=>select(shift(date,7)))]),
-      Row(children:[for(var i=0;i<7;i++)Expanded(child:InkWell(onTap:()=>select(shift(mon,i)),child:Container(padding:const EdgeInsets.symmetric(vertical:10),decoration:BoxDecoration(color:i==date.weekday-1?green.withAlpha(65):null,borderRadius:BorderRadius.circular(12)),child:Text('${weekdays[i]}\n${shift(mon,i).day}',textAlign:TextAlign.center))))]),
-      panel(c,[heading('Agenda'),if(tasks.isEmpty&&s.habits.where((h)=>h['archived']==0&&scheduled(h,date)).isEmpty)note('Nothing scheduled for this day.'),
-      for(final t in tasks)ListTile(leading:Checkbox(value:t['completed']!=null,onChanged:(_)=>guard(c,()=>s.change('tasks',t['id'],{'completed':t['completed']==null?today:null}))),title:Text(t['name']),subtitle:Text('${t['startMinute']==null?'All day':clock(c,t['startMinute'])} · ${t['completed']!=null?'Completed':t['stage']??'To Do'}'),onTap:()=>edit(c,'Task',t)),
-      for(final h in s.habits.where((h)=>h['archived']==0&&scheduled(h,date)))Builder(builder:(_){final checked=logs(s,h).contains(day),canCheck=day.compareTo(today)<=0;return ListTile(leading:Checkbox(value:checked,onChanged:canCheck?(_)=>guard(c,()=>s.log(h['id'],day)):null),title:Text(h['name']),subtitle:const Text('Habit'),onTap:()=>edit(c,'Habit',h));})]),
-      destination(c,'Tasks · list and board',Icons.checklist,screen('Tasks',const TaskPage())),destination(c,'Habits',Icons.repeat,screen('Habits',const HabitPage())),destination(c,'Projects',Icons.folder_outlined,const Records('Project')),destination(c,'Focus timer',Icons.timer_outlined,const FocusTimer())]);
+class Planner extends ConsumerStatefulWidget{
+  const Planner(this.date,this.select,{super.key});
+  final DateTime date;
+  final ValueChanged<DateTime> select;
+  @override ConsumerState<Planner> createState()=>_PlannerState();
+}
+class _PlannerState extends ConsumerState<Planner>{
+  String filter='All';
+  void changeMonth(int offset){
+    final date=widget.date,target=DateTime(date.year,date.month+offset,1);
+    final lastDay=DateTime(target.year,target.month+1,0).day;
+    widget.select(DateTime(target.year,target.month,date.day.clamp(1,lastDay).toInt()));
+  }
+  @override Widget build(BuildContext c){
+    final s=ref.watch(storeProvider),date=widget.date,day=dayKey(date),monday=shift(date,1-date.weekday);
+    final tasks=s.rows('tasks').where((r)=>r['demo']!=1&&r['day']==day).toList()
+      ..sort((a,b)=>((a['startMinute']??1440) as int).compareTo((b['startMinute']??1440) as int));
+    final habits=s.habits.where((h)=>h['demo']!=1&&h['archived']==0&&scheduled(h,date)).toList();
+    final showTasks=filter!='Habits',showHabits=filter!='Tasks';
+    return feed([
+      heading('${months[date.month-1]} ${date.year}',action:TextButton.icon(onPressed:()=>widget.select(DateTime.now()),icon:const Icon(Icons.today_outlined),label:const Text('Today'))),
+      Row(children:[
+        IconButton(tooltip:'Previous month',icon:const Icon(Icons.chevron_left),onPressed:()=>changeMonth(-1)),
+        Expanded(child:Center(child:Text('${weekdays[date.weekday-1]}, ${date.day} ${months[date.month-1]}',style:Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)))),
+        IconButton(tooltip:'Next month',icon:const Icon(Icons.chevron_right),onPressed:()=>changeMonth(1)),
+      ]),
+      Row(children:[for(var i=0;i<7;i++)Expanded(child:Builder(builder:(_){
+        final current=shift(monday,i),key=dayKey(current),selected=key==day;
+        final taskDot=s.rows('tasks').any((t)=>t['demo']!=1&&t['day']==key);
+        final habitDot=s.habits.any((h)=>h['demo']!=1&&h['archived']==0&&scheduled(h,current));
+        return InkWell(onTap:()=>widget.select(current),borderRadius:BorderRadius.circular(14),child:Container(
+          margin:const EdgeInsets.symmetric(horizontal:2),padding:const EdgeInsets.symmetric(vertical:8),
+          decoration:BoxDecoration(color:selected?green:null,borderRadius:BorderRadius.circular(14)),
+          child:Column(children:[
+            Text(weekdays[i],style:TextStyle(fontSize:12,color:selected?Colors.white:Theme.of(c).colorScheme.onSurfaceVariant)),
+            const SizedBox(height:4),Text('${current.day}',style:TextStyle(fontSize:16,fontWeight:FontWeight.w700,color:selected?Colors.white:null)),
+            const SizedBox(height:5),Container(width:5,height:5,decoration:BoxDecoration(shape:BoxShape.circle,color:taskDot||habitDot?(selected?Colors.white:green):Colors.transparent)),
+          ]),
+        );
+      }))]),
+      const SizedBox(height:10),
+      filters(['All','Tasks','Habits'],filter,(value)=>setState(()=>filter=value)),
+      const SizedBox(height:8),
+      if(showTasks)panel(c,[
+        heading('Tasks',action:link('Add task',()=>open(c,Editor(kind:'Task',initialDay:day)))),
+        if(tasks.isEmpty)note('No tasks planned for this day.'),
+        for(final task in tasks)_plannerTask(c,s,task),
+      ]),
+      if(showHabits)panel(c,[
+        heading('Habits',action:link('Manage',()=>open(c,screen('Habits',const HabitPage())))),
+        if(habits.isEmpty)Padding(padding:const EdgeInsets.symmetric(vertical:12),child:Center(child:Column(children:[const Icon(Icons.event_available_outlined,size:28),const SizedBox(height:8),Text('No habits scheduled for this day'),TextButton.icon(onPressed:()=>edit(c,'Habit'),icon:const Icon(Icons.add),label:const Text('Create a habit'))]))),
+        for(final habit in habits)_plannerHabit(c,s,habit,day),
+      ]),
+      panel(c,[heading('More planner tools'),
+        destination(c,'Tasks · list and board',Icons.checklist,screen('Tasks',const TaskPage())),
+        destination(c,'Projects',Icons.folder_outlined,const Records('Project')),
+        destination(c,'Focus timer',Icons.timer_outlined,const FocusTimer()),
+      ]),
+    ]);
   }
 }
+
+Widget _plannerTask(BuildContext c,Store s,RowData task){
+  final done=task['completed']!=null,late=!done&&(task['day'] as String).compareTo(today)<0;
+  final time=task['startMinute']==null?'All day':clock(c,task['startMinute']);
+  final priority=task['priority']??'Medium';
+  final priorityColor=priority=='High'?red:priority=='Medium'?const Color(0xffb47e13):Colors.blueGrey;
+  return Container(margin:const EdgeInsets.only(top:8),decoration:BoxDecoration(color:Theme.of(c).colorScheme.surfaceContainerHighest.withAlpha(90),borderRadius:BorderRadius.circular(16)),
+    child:ListTile(contentPadding:const EdgeInsets.symmetric(horizontal:10,vertical:4),
+      leading:Checkbox(value:done,onChanged:(_)=>guard(c,()=>s.change('tasks',task['id'],{'completed':done?null:today}))),
+      title:Text(task['name'],maxLines:2,overflow:TextOverflow.ellipsis,style:TextStyle(decoration:done?TextDecoration.lineThrough:null)),
+      subtitle:Padding(padding:const EdgeInsets.only(top:6),child:Wrap(spacing:6,runSpacing:4,children:[
+        _plannerTag(task['category']??'Task',green),_plannerTag(late?'Overdue':priority,late?red:priorityColor),
+      ])),
+      trailing:Column(mainAxisAlignment:MainAxisAlignment.center,crossAxisAlignment:CrossAxisAlignment.end,children:[const Icon(Icons.access_time,size:16),Text(time,style:Theme.of(c).textTheme.labelSmall)]),
+      onTap:()=>edit(c,'Task',task),
+    ));
+}
+
+Widget _plannerHabit(BuildContext c,Store s,RowData habit,String day){
+  final checked=logs(s,habit).contains(day),canCheck=day.compareTo(today)<=0,color=colors[habit['color']]??green;
+  return ListTile(contentPadding:EdgeInsets.zero,leading:CircleAvatar(backgroundColor:color.withAlpha(22),foregroundColor:color,child:Icon(icons[habit['icon']]??Icons.repeat)),
+    title:Text(habit['name']),subtitle:Text(checked?'Completed':'Habit'),
+    trailing:Checkbox(value:checked,onChanged:canCheck?(_)=>guard(c,()=>s.log(habit['id'],day)):null),
+    onTap:()=>edit(c,'Habit',habit));
+}
+
+Widget _plannerTag(String label,Color color)=>Container(padding:const EdgeInsets.symmetric(horizontal:9,vertical:4),decoration:BoxDecoration(color:color.withAlpha(20),borderRadius:BorderRadius.circular(20)),child:Text(label,style:TextStyle(color:color,fontSize:11,fontWeight:FontWeight.w600)));
 class FocusTimer extends ConsumerStatefulWidget{const FocusTimer({super.key});@override ConsumerState<FocusTimer> createState()=>_FocusState();}
 class _FocusState extends ConsumerState<FocusTimer>{
   Timer? tick;
@@ -115,49 +189,13 @@ class _FocusState extends ConsumerState<FocusTimer>{
     }),child:Text(active==null?'Start session':'Finish session')),for(final r in rows)ListTile(title:Text(r['name']),subtitle:Text(Duration(milliseconds:(r['ended']??DateTime.now().millisecondsSinceEpoch)-r['started']).toString().split('.').first))]));
   }
 }
-Future<void> quickWater(BuildContext c,Store s,int ml)=>guard(c,()=>s.save('personal_logs',{'kind':'Water','name':'Water','day':today,'minute':TimeOfDay.now().hour*60+TimeOfDay.now().minute,'logged_at':DateTime.now().millisecondsSinceEpoch,'quantity':minor('$ml'),'notes':''}));
-Future<void> waterLog(BuildContext c,Store s,{RowData? record})=>guard(c,()async{
-  final amount=TextEditingController(text:record==null?'':decimal(record['quantity']));
-  var minute=record?['minute']??TimeOfDay.now().hour*60+TimeOfDay.now().minute;
-  final saved=await showDialog<bool>(context:c,builder:(ctx)=>StatefulBuilder(builder:(ctx,setDialog)=>AlertDialog(title:Text(record==null?'Log water':'Edit water entry'),content:Column(mainAxisSize:MainAxisSize.min,children:[
-    TextField(controller:amount,autofocus:true,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Amount',suffixText:'ml')),
-    ListTile(contentPadding:EdgeInsets.zero,title:const Text('Time'),subtitle:Text(TimeOfDay(hour:minute~/60,minute:minute%60).format(ctx)),trailing:const Icon(Icons.schedule),onTap:()async{final t=await showTimePicker(context:ctx,initialTime:TimeOfDay(hour:minute~/60,minute:minute%60));if(t!=null)setDialog(()=>minute=t.hour*60+t.minute);})
-  ]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Save'))])));
-  if(saved!=true||!c.mounted){amount.dispose();return;}
-  final qty=minor(amount.text);amount.dispose();if(qty==null||qty<=0)throw StateError('Enter an amount greater than zero.');
-  final day=record?['day']??today;final dt=DateTime.parse(day);
-  final loggedAt=DateTime(dt.year,dt.month,dt.day,minute~/60,minute%60).millisecondsSinceEpoch;
-  await s.save('personal_logs',{'kind':'Water','name':'Water','day':day,'minute':minute,'logged_at':loggedAt,'quantity':qty,'notes':record?['notes']??''},id:record?['id']);
-});
-Future<void> setupDailyHabits(BuildContext c,Store s)=>guard(c,()async{
-  for(final item in [('Gym','Fitness'),('Reading','Book')]){
-    final existing=s.rows('habits').where((h)=>(h['name'] as String).trim().toLowerCase()==item.$1.toLowerCase()).firstOrNull;
-    if(existing==null)await s.save('habits',{'name':item.$1,'icon':item.$2,'color':'Green','days':127,'start':today,'archived':0,'demo':0});
-    else if(existing['archived']==1)await s.change('habits',existing['id'],{'archived':0});
-  }
-});
-Widget waterBars(Store s){
-  final days=[for(var i=6;i>=0;i--)shift(DateTime.now(),-i)];
-  final values=[for(final d in days)s.rows('personal_logs').where((r)=>r['kind']=='Water'&&r['day']==dayKey(d)).fold<int>(0,(v,r)=>v+(r['quantity'] as int))/100];
-  return bars([for(final d in days)weekdays[d.weekday-1]], [values], ['ml'], [Colors.blue],empty:'No water entries this week.');
-}
-Widget healthHabitBars(Store s){
-  final days=[for(var i=6;i>=0;i--)shift(DateTime.now(),-i)];
-  final habits=s.habits.where((h)=>h['archived']==0&&['gym','reading'].contains((h['name'] as String).trim().toLowerCase())).toList();
-  if(habits.isEmpty)return note('Daily check-in history will appear here.');
-  final names=habits.map((h)=>h['name'] as String).toList();
-  final series=[for(final h in habits)[for(final d in days)logs(s,h).contains(dayKey(d))?1.0:0.0]];
-  return bars([for(final d in days)weekdays[d.weekday-1]],series,names,[for(var i=0;i<habits.length;i++)plotColors[i%plotColors.length]],empty:'No check-ins this week.');
-}
+Future<void> quickWater(BuildContext c,Store s,int ml)=>guard(c,()=>s.save('personal_logs',{'kind':'Water','name':'Water','day':today,'quantity':minor('$ml'),'notes':''}));
 class LifeHub extends ConsumerWidget{
   const LifeHub({super.key});
   @override Widget build(BuildContext c,WidgetRef ref){final s=ref.watch(storeProvider);
     final water=s.rows('personal_logs').where((r)=>r['kind']=='Water'&&r['day']==today).fold<int>(0,(v,r)=>v+(r['quantity'] as int));
-    final todayHabits=s.habits.where((h)=>h['archived']==0&&['gym','reading'].contains((h['name'] as String).toLowerCase())&&scheduled(h,DateTime.now())).toList();
-    final waterEntries=s.rows('personal_logs').where((r)=>r['kind']=='Water'&&r['day']==today).toList()..sort((a,b)=>((b['minute']??0) as int).compareTo((a['minute']??0) as int));
-    return feed([panel(c,[heading('Today’s check-ins',action:link('Habit settings',()=>open(c,const HabitPage()))),if(todayHabits.isEmpty)note('Add quick daily check-ins for Gym and Reading.'),for(final h in todayHabits)CheckboxListTile(contentPadding:EdgeInsets.zero,title:Text(h['name']),value:logs(s,h).contains(today),onChanged:(_)=>guard(c,()=>s.log(h['id'],today))),if(todayHabits.isEmpty)OutlinedButton.icon(onPressed:()=>setupDailyHabits(c,s),icon:const Icon(Icons.add),label:const Text('Add Gym and Reading')),healthHabitBars(s)]),
-      panel(c,[heading('Today’s water'),Text('${decimal(water)} ml recorded',style:Theme.of(c).textTheme.titleMedium),const SizedBox(height:8),Wrap(spacing:8,children:[for(final ml in [150,250,500])ActionChip(avatar:const Icon(Icons.water_drop,color:Colors.blue),label:Text('+$ml ml'),onPressed:()=>quickWater(c,s,ml)),ActionChip(label:const Text('Custom amount'),onPressed:()=>waterLog(c,s))]),waterBars(s),for(final r in waterEntries)ListTile(dense:true,contentPadding:EdgeInsets.zero,leading:const Icon(Icons.water_drop_outlined,color:Colors.blue),title:Text('${decimal(r['quantity'])} ml'),subtitle:Text(r['minute']==null?'Time not recorded':TimeOfDay(hour:r['minute']~/60,minute:r['minute']%60).format(c)),onTap:()=>waterLog(c,s,record:r),trailing:IconButton(tooltip:'Delete water entry',icon:const Icon(Icons.delete_outline),onPressed:()async{if(await confirm(c,'Delete water entry?','This removes it from today’s total.')&&c.mounted)await guard(c,()=>s.remove('personal_logs',r['id']));}))]),
-      panel(c,[heading('Health & activity'),destination(c,'Weight and height',Icons.monitor_weight_outlined,const Personal()),destination(c,'Workouts',Icons.fitness_center,const WorkoutHub()),destination(c,'Goals',Icons.flag_outlined,const GoalPage()),for(final kind in ['Sleep','Mood','Journal','Body measurement'])destination(c,kind,Icons.edit_note,Records(kind))])]);
+    return feed([panel(c,[heading('Today’s water'),Text('${decimal(water)} ml recorded',style:Theme.of(c).textTheme.titleMedium),const SizedBox(height:8),Wrap(spacing:8,children:[for(final ml in [150,250,500])ActionChip(avatar:const Icon(Icons.water_drop,color:Colors.blue),label:Text('+$ml ml'),onPressed:()=>quickWater(c,s,ml)),ActionChip(label:const Text('Custom amount'),onPressed:()=>entry(c,'Water'))])]),
+      panel(c,[heading('Personal tracking'),destination(c,'Goals',Icons.flag_outlined,const GoalPage()),destination(c,'Height and weight',Icons.monitor_weight_outlined,const Personal()),for(final kind in units.keys)destination(c,kind,kind=='Water'?Icons.water_drop_outlined:kind=='Sleep'?Icons.bedtime_outlined:kind=='Workout'?Icons.fitness_center:Icons.edit_note,Records(kind))])]);
   }
 }
 class JournalEditor extends ConsumerStatefulWidget{
@@ -252,7 +290,7 @@ class CardSettings extends ConsumerWidget{
 }
 class BinPage extends ConsumerWidget{
   const BinPage({super.key});
-  @override Widget build(BuildContext c,WidgetRef ref){final s=ref.watch(storeProvider),rows=s.rows('deleted_records');return screen('Recycle bin',feed([note('Deleted entries can be restored for 30 days.'),if(rows.isEmpty)note('The recycle bin is empty.'),for(final r in rows)ListTile(title:Text(r['title']),subtitle:Text(r['removed']),trailing:Row(mainAxisSize:MainAxisSize.min,children:[TextButton.icon(onPressed:()=>guard(c,()=>s.recover(r)),icon:const Icon(Icons.restore),label:const Text('Restore')),IconButton(tooltip:'Permanently delete',icon:const Icon(Icons.delete_forever),onPressed:()async{if(await confirm(c,'Permanently delete?','This entry cannot be recovered.')&&c.mounted)await guard(c,()=>s.remove('deleted_records',r['id']));})]))]));}
+  @override Widget build(BuildContext c,WidgetRef ref){final s=ref.watch(storeProvider),rows=s.rows('deleted_records');return screen('Recycle bin',feed([note('Deleted entries can be restored for 30 days.'),if(rows.isEmpty)note('The recycle bin is empty.'),for(final r in rows)ListTile(title:Text(r['title']),subtitle:Text(r['removed']),trailing:Wrap(mainAxisSize:MainAxisSize.min,children:[TextButton.icon(onPressed:()=>guard(c,()=>s.recover(r)),icon:const Icon(Icons.restore),label:const Text('Restore')),IconButton(tooltip:'Permanently delete',icon:const Icon(Icons.delete_forever),onPressed:()async{if(await confirm(c,'Permanently delete?','This entry cannot be recovered.')&&c.mounted)await guard(c,()=>s.remove('deleted_records',r['id']));})]))]));}
 }
 class ReportsPage extends ConsumerStatefulWidget{
   const ReportsPage({super.key});
