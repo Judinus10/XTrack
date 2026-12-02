@@ -1,6 +1,6 @@
 part of '../main.dart';
 
-const units={'Water':'ml','Sleep':'hours','Workout':'minutes','Body measurement':'cm','Mood':'','Journal':''};
+const units={'Water':'ml','Sleep':'hours','Workout':'minutes','Body measurement':'cm','Mood':'','Journal':'','Reading':''};
 Store storeOf(BuildContext c)=>ProviderScope.containerOf(c).read(storeProvider);
 Widget destination(BuildContext c,String label,IconData icon,Widget page)=>ListTile(leading:Icon(icon),title:Text(label),trailing:const Icon(Icons.chevron_right),onTap:()=>open(c,page));
 Widget screen(String title,Widget child)=>Scaffold(appBar:AppBar(title:Text(title)),body:SafeArea(child:child));
@@ -192,10 +192,53 @@ class _FocusState extends ConsumerState<FocusTimer>{
 Future<void> quickWater(BuildContext c,Store s,int ml)=>guard(c,()=>s.save('personal_logs',{'kind':'Water','name':'Water','day':today,'quantity':minor('$ml'),'notes':''}));
 class LifeHub extends ConsumerWidget{
   const LifeHub({super.key});
-  @override Widget build(BuildContext c,WidgetRef ref){final s=ref.watch(storeProvider);
-    final water=s.rows('personal_logs').where((r)=>r['kind']=='Water'&&r['day']==today).fold<int>(0,(v,r)=>v+(r['quantity'] as int));
-    return feed([panel(c,[heading('Today’s water'),Text('${decimal(water)} ml recorded',style:Theme.of(c).textTheme.titleMedium),const SizedBox(height:8),Wrap(spacing:8,children:[for(final ml in [150,250,500])ActionChip(avatar:const Icon(Icons.water_drop,color:Colors.blue),label:Text('+$ml ml'),onPressed:()=>quickWater(c,s,ml)),ActionChip(label:const Text('Custom amount'),onPressed:()=>entry(c,'Water'))])]),
-      panel(c,[heading('Personal tracking'),destination(c,'Goals',Icons.flag_outlined,const GoalPage()),destination(c,'Height and weight',Icons.monitor_weight_outlined,const Personal()),for(final kind in units.keys)destination(c,kind,kind=='Water'?Icons.water_drop_outlined:kind=='Sleep'?Icons.bedtime_outlined:kind=='Workout'?Icons.fitness_center:Icons.edit_note,Records(kind))])]);
+  @override Widget build(BuildContext c,WidgetRef ref){
+    final s=ref.watch(storeProvider),now=DateTime.now();
+    final habits=s.habits.where((h)=>h['archived']==0&&scheduled(h,now)).toList();
+    final measurements=[...s.rows('measurements')]..sort((a,b)=>(b['day'] as String).compareTo(a['day'] as String));
+    final latest=measurements.firstOrNull;
+    final workout=s.rows('workout_templates').where((r)=>r['weekday']==now.weekday).firstOrNull;
+    final activeWorkout=s.rows('workout_sessions').where((r)=>r['ended']==null).firstOrNull;
+    final goals=s.rows('goals');
+    final journalCount=s.rows('personal_logs').where((r)=>r['kind']=='Journal').length;
+    final readingCount=s.rows('personal_logs').where((r)=>r['kind']=='Reading').length;
+    final weekStart=shift(now,1-now.weekday),weekEnd=shift(weekStart,7);
+    bool inThisWeek(String day)=>day.compareTo(dayKey(weekStart))>=0&&day.compareTo(dayKey(weekEnd))<0;
+    final completedDays=<String>{...s.rows('habit_logs').where((r)=>inThisWeek(r['day'])).map((r)=>r['day'] as String),...s.rows('workout_sessions').where((r)=>inThisWeek(r['day'])).map((r)=>r['day'] as String)};
+    Widget habitList(){
+      if(habits.isEmpty)return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[note('No habits are scheduled for today.'),TextButton.icon(onPressed:()=>edit(c,'Habit'),icon:const Icon(Icons.add),label:const Text('Add a habit'))]);
+      return Column(children:[for(final h in habits)ListTile(contentPadding:EdgeInsets.zero,leading:CircleAvatar(backgroundColor:green.withAlpha(20),foregroundColor:green,child:Icon(icons[h['icon']]??Icons.repeat)),title:Text(h['name']),subtitle:Text(logs(s,h).contains(today)?'Completed today':'Today’s habit'),trailing:Checkbox(value:logs(s,h).contains(today),onChanged:(_)=>guard(c,()=>s.log(h['id'],today))))]);
+    }
+    return feed([
+      Padding(padding:const EdgeInsets.fromLTRB(4,8,4,4),child:Text('Your progress, at a glance',style:Theme.of(c).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800))),
+      panel(c,[Row(children:[const Icon(Icons.calendar_month_outlined,color:green),const SizedBox(width:8),Text('This week',style:Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700))]),const SizedBox(height:8),
+        Row(children:[for(var i=0;i<7;i++)Expanded(child:Builder(builder:(_){final day=shift(weekStart,i),key=dayKey(day),isToday=key==today,done=completedDays.contains(key);return Container(margin:const EdgeInsets.symmetric(horizontal:2),padding:const EdgeInsets.symmetric(vertical:8, horizontal:1),decoration:BoxDecoration(color:isToday?green.withAlpha(18):null,borderRadius:BorderRadius.circular(12)),child:Column(children:[Text(weekdays[i],style:TextStyle(fontSize:11,fontWeight:isToday?FontWeight.w700:FontWeight.normal)),const SizedBox(height:3),Text('${day.day}',style:TextStyle(fontSize:12,color:isToday?green:null)),const SizedBox(height:5),Icon(Icons.circle,size:9,color:done?green:(day.isAfter(DateTime(now.year,now.month,now.day))?Colors.black12:green.withAlpha(70)))]));})))])]),
+      panel(c,[heading('Today’s habits'),habitList()]),
+      panel(c,[heading('Workout'),if(activeWorkout!=null)...[
+          Text('${activeWorkout['name']} · In progress',style:Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)),
+          const SizedBox(height:6),FilledButton.icon(onPressed:()=>open<void>(c,WorkoutSessionPage(activeWorkout['id'])),icon:const Icon(Icons.play_arrow),label:const Text('Continue workout')),
+        ]else if(workout!=null)...[
+          Text('${workout['name']} · Today',style:Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)),
+          const SizedBox(height:4),
+          Builder(builder:(_){final plans=s.rows('template_exercises').where((r)=>r['template']==workout['id']).toList();final setCount=plans.fold<int>(0,(v,r)=>v+(r['target_sets'] as int));return note('${plans.length} ${plans.length==1?'exercise':'exercises'} · $setCount sets');}),
+          const SizedBox(height:6),FilledButton.icon(onPressed:()=>startWorkout(c,s,workout),icon:const Icon(Icons.arrow_forward),label:const Text('Continue workout')),
+        ]else...[
+          note(now.weekday==7?'Sunday is your rest day.':'No workout is assigned to ${workoutDayName(now.weekday)} yet.'),
+          if(now.weekday!=7)OutlinedButton.icon(onPressed:()=>open<void>(c,const WorkoutSchedulePage()),icon:const Icon(Icons.add),label:const Text('Set up workout schedule')),
+        ],
+        if(workout!=null)Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:()=>open<void>(c,const WorkoutSchedulePage()),icon:const Icon(Icons.edit_outlined),label:const Text('Edit weekly workouts'))),
+      ]),
+      panel(c,[heading('Health trends'),Row(crossAxisAlignment:CrossAxisAlignment.start,children:[Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('Weight'),Text(latest==null?'—':'${decimal(latest['weight'])} kg',style:Theme.of(c).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800)),Text(latest==null?'No entry yet':'Latest · ${latest['day']}',style:Theme.of(c).textTheme.bodySmall)])),const SizedBox(width:12),Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('Height'),Text('${s.pref('height','—')} ${s.pref('height','—')=='—'?'':'cm'}',style:Theme.of(c).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800)),const Text('Body measurement',style:TextStyle(fontSize:12))]))]),
+        if(measurements.length>1)...[const SizedBox(height:8),weightTrend(measurements)],
+        Align(alignment:Alignment.centerRight,child:TextButton.icon(onPressed:()=>open<void>(c,const Personal()),icon:const Icon(Icons.monitor_weight_outlined),label:const Text('Log weight / measurements'))),
+      ]),
+      if(goals.isNotEmpty)panel(c,[heading('Goals',action:TextButton(onPressed:()=>open<void>(c,const GoalPage()),child:const Text('View all'))),goalTile(c,s,goals.first)]),
+      panel(c,[heading('Personal logs',action:PopupMenuButton<String>(tooltip:'Add an optional tracker',onSelected:(v)=>entry(c,v),itemBuilder:(_)=>const [PopupMenuItem(value:'Journal',child:Text('Add journal')),PopupMenuItem(value:'Reading',child:Text('Add reading log'))],child:const Row(mainAxisSize:MainAxisSize.min,children:[Icon(Icons.add,color:green),SizedBox(width:4),Text('Optional',style:TextStyle(color:green))]))),
+        ListTile(contentPadding:EdgeInsets.zero,leading:const CircleAvatar(backgroundColor:Color(0x2216a34a),foregroundColor:green,child:Icon(Icons.straighten)),title:const Text('Body measurements'),subtitle:const Text('Track weight, height, and body measurements'),trailing:const Icon(Icons.chevron_right),onTap:()=>open<void>(c,const Personal())),
+        if(journalCount>0)ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.edit_note_outlined,color:green),title:const Text('Journal'),subtitle:Text('$journalCount ${journalCount==1?'entry':'entries'}'),trailing:const Icon(Icons.chevron_right),onTap:()=>open<void>(c,const Records('Journal'))),
+        if(readingCount>0)ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.menu_book_outlined,color:green),title:const Text('Reading'),subtitle:Text('$readingCount ${readingCount==1?'entry':'entries'}'),trailing:const Icon(Icons.chevron_right),onTap:()=>open<void>(c,const Records('Reading'))),
+      ]),
+    ]);
   }
 }
 class JournalEditor extends ConsumerStatefulWidget{

@@ -27,43 +27,62 @@ class Personal extends ConsumerWidget{
   const Personal({super.key});
   @override Widget build(BuildContext c,WidgetRef ref){
     final s=ref.watch(storeProvider);
-    final rows=[...s.rows('measurements')]..sort((a,b)=>(b['day'] as String).compareTo(a['day']));
-    final latest=rows.firstOrNull;
-    return Scaffold(appBar:AppBar(title:const Text('Health & activity')),body:feed([
-      panel(c,[heading('Height'),link('${s.pref('height','Set height')} cm',()=>guard(c,()async{
-        final value=await prompt(c,'Height in cm');if(value==null)return;
-        if((minor(value)??0)<=0)throw StateError('Enter a positive height');
-        await s.setting('height',value);
-      }))]),
-      panel(c,[heading('Weight'),if(latest!=null)Text('${decimal(latest['weight'])} kg',style:Theme.of(c).textTheme.headlineMedium?.copyWith(fontWeight:FontWeight.bold)),if(latest!=null)note('Latest entry · ${latest['day']}'),FilledButton.icon(onPressed:()=>logWeight(c,s),icon:const Icon(Icons.add),label:const Text('Log weight')),link('Schedule weight check-ins',()=>customReminder(c,s,title:'Log your weight')),
-      if(rows.length>1)...[heading('Weight trend'),weightTrend(rows)],
-      if(rows.isEmpty)note('No measurements yet.'),
-      for(final r in rows)ListTile(title:Text('${decimal(r['weight'])} kg'),subtitle:Text(r['day']),onTap:()=>logWeight(c,s,record:r))])]));
+    final weights=[...s.rows('measurements')]..sort((a,b)=>(b['day'] as String).compareTo(a['day'] as String));
+    final measures=[...s.rows('body_measurements')]..sort((a,b)=>(b['day'] as String).compareTo(a['day'] as String));
+    final latestWeight=weights.firstOrNull,latestMeasure=measures.firstOrNull;
+    const labels={'chest':'Chest','waist':'Waist','left_arm':'Left arm','right_arm':'Right arm','shoulder':'Shoulders','thigh':'Thigh'};
+    String cm(dynamic value)=>value==null?'—':'${(value as num).toStringAsFixed(value is int ? 0 : 1)} cm';
+    return Scaffold(appBar:AppBar(title:const Text('Body measurements')),body:SafeArea(child:feed([
+      panel(c,[heading('Height'),ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.height,color:green),title:Text(s.pref('height','Not recorded')),subtitle:const Text('Centimeters'),trailing:IconButton(tooltip:'Edit height',icon:const Icon(Icons.edit_outlined),onPressed:()=>guard(c,()async{
+        final value=await prompt(c,'Height in cm',initial:s.pref('height',''));if(value==null)return;
+        final parsed=double.tryParse(value);if(parsed==null||parsed<=0)throw StateError('Enter a positive height');
+        await s.setting('height',parsed==parsed.roundToDouble()?parsed.toInt().toString():parsed.toString());
+      })))]),
+      panel(c,[heading('Weight'),if(latestWeight!=null)Text('${decimal(latestWeight['weight'])} kg',style:Theme.of(c).textTheme.headlineMedium?.copyWith(fontWeight:FontWeight.bold)),if(latestWeight!=null)note('Latest entry · ${latestWeight['day']}'),FilledButton.icon(onPressed:()=>logWeight(c,s),icon:const Icon(Icons.add),label:const Text('Log today’s weight')),if(weights.length>1)...[heading('Weight trend'),weightTrend(weights)],if(weights.isEmpty)note('No weight entries yet.'),for(final r in weights)ListTile(contentPadding:EdgeInsets.zero,title:Text('${decimal(r['weight'])} kg'),subtitle:Text(r['day']),trailing:const Icon(Icons.edit_outlined),onTap:()=>logWeight(c,s,record:r))]),
+      panel(c,[heading('Measurements',action:FilledButton.tonalIcon(onPressed:()=>logBodyMeasurements(c,s),icon:const Icon(Icons.add),label:const Text('Log measurements'))),
+        if(latestMeasure==null)note('Track chest, waist, arms, shoulders, and thigh measurements here.'),
+        if(latestMeasure!=null)...[Text('Latest record · ${latestMeasure['day']}'),const SizedBox(height:8),Wrap(spacing:8,runSpacing:8,children:[for(final e in labels.entries)Container(padding:const EdgeInsets.all(10),decoration:BoxDecoration(color:green.withAlpha(14),borderRadius:BorderRadius.circular(12)),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(e.value,style:Theme.of(c).textTheme.bodySmall),Text(cm(latestMeasure[e.key]),style:const TextStyle(fontWeight:FontWeight.w700))]))])],
+        for(final record in measures)ListTile(contentPadding:EdgeInsets.zero,title:Text(record['day']),subtitle:Text('Chest ${cm(record['chest'])} · Waist ${cm(record['waist'])} · Arms ${cm(record['left_arm'])}/${cm(record['right_arm'])}'),trailing:IconButton(tooltip:'Edit record',icon:const Icon(Icons.edit_outlined),onPressed:()=>logBodyMeasurements(c,s,record:record)),onTap:()=>logBodyMeasurements(c,s,record:record)),
+      ]),
+    ])));
   }
+}
+Future<void> logBodyMeasurements(BuildContext c,Store s,{RowData? record})async{
+  const fields=[('chest','Chest'),('waist','Waist'),('left_arm','Left arm'),('right_arm','Right arm'),('shoulder','Shoulders'),('thigh','Thigh')];
+  final controllers={for(final item in fields)item.$1:TextEditingController(text:record?[item.$1]?.toString()??'')};
+  var selectedDay=record?['day']??today;
+  final saved=await showDialog<bool>(context:c,builder:(ctx)=>StatefulBuilder(builder:(ctx,setDialog)=>AlertDialog(
+    title:Text(record==null?'Log body measurements':'Edit measurements'),
+    content:ConstrainedBox(constraints:BoxConstraints(maxHeight:MediaQuery.sizeOf(ctx).height*.62),child:SingleChildScrollView(child:Column(mainAxisSize:MainAxisSize.min,children:[
+      ListTile(contentPadding:EdgeInsets.zero,leading:const Icon(Icons.calendar_today_outlined),title:Text(selectedDay==today?'Today':selectedDay),subtitle:const Text('Date defaults to today'),trailing:TextButton(onPressed:()async{final d=await showDatePicker(context:ctx,initialDate:DateTime.parse(selectedDay),firstDate:DateTime(1900),lastDate:DateTime.now());if(d!=null)setDialog(()=>selectedDay=dayKey(d));},child:const Text('Change'))),
+      for(final item in fields)Padding(padding:const EdgeInsets.only(bottom:8),child:TextField(controller:controllers[item.$1],keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:InputDecoration(labelText:item.$2,suffixText:'cm'))),
+      const Align(alignment:Alignment.centerLeft,child:Text('Leave a field blank if you are not measuring it today.')),
+    ]))),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Save'))])));
+  if(saved!=true||!c.mounted){for(final controller in controllers.values){controller.dispose();}return;}
+  final values=<String,Object?>{'day':selectedDay};
+  for(final item in fields){final text=controllers[item.$1]!.text.trim();if(text.isEmpty){values[item.$1]=null;continue;}final n=double.tryParse(text);if(n==null||n<=0){for(final controller in controllers.values){controller.dispose();}throw StateError('Enter a positive measurement in centimeters.');}values[item.$1]=n;}
+  for(final controller in controllers.values){controller.dispose();}
+  await s.write((t)async{await t.rawInsert('INSERT OR REPLACE INTO body_measurements(day,chest,waist,left_arm,right_arm,shoulder,thigh) VALUES(?,?,?,?,?,?,?)',[values['day'],values['chest'],values['waist'],values['left_arm'],values['right_arm'],values['shoulder'],values['thigh']]);});
 }
 Widget weightTrend(List<RowData> descending){
   final rows=descending.reversed.toList();
   final spots=[for(final r in rows)FlSpot(DateTime.parse(r['day']).millisecondsSinceEpoch/86400000,r['weight']/100)];
   final minX=spots.first.x,maxX=spots.last.x,span=maxX-minX;
-  final safeMin=span==0?minX-1:minX,safeMax=span==0?maxX+1:maxX;
-  return SizedBox(height:210,child:LineChart(LineChartData(minX:safeMin,maxX:safeMax,gridData:const FlGridData(show:false),borderData:FlBorderData(show:false),
-    titlesData:FlTitlesData(topTitles:const AxisTitles(),rightTitles:const AxisTitles(),leftTitles:AxisTitles(sideTitles:SideTitles(showTitles:true,reservedSize:40,getTitlesWidget:(v,_)=>Text(v.toStringAsFixed(1),style:const TextStyle(fontSize:10)))),bottomTitles:AxisTitles(sideTitles:SideTitles(showTitles:true,reservedSize:26,interval:span<=4?1:span/4,getTitlesWidget:(v,_) {final d=DateTime.fromMillisecondsSinceEpoch((v*86400000).round());return Text('${d.day}/${d.month}',style:const TextStyle(fontSize:10));}))),
-    lineBarsData:[LineChartBarData(spots:spots,color:green,barWidth:3,dotData:const FlDotData(show:true))])));
+  return SizedBox(height:180,child:LineChart(LineChartData(minX:span==0?minX-1:minX,maxX:span==0?maxX+1:maxX,gridData:const FlGridData(show:false),borderData:FlBorderData(show:false),titlesData:const FlTitlesData(topTitles:AxisTitles(),rightTitles:AxisTitles()),lineBarsData:[LineChartBarData(spots:spots,color:green,barWidth:3,dotData:const FlDotData(show:true),belowBarData:BarAreaData(show:true,color:green.withAlpha(20)))])));
 }
-Future<void> logWeight(BuildContext c,Store s,{RowData? record})=>guard(c,()async{
+Future<void> logWeight(BuildContext c,Store s,{RowData? record})async=>guard(c,()async{
   final controller=TextEditingController(text:record==null?'':decimal(record['weight']));
   var selectedDay=record?['day']??today;
-  final saved=await showDialog<bool>(context:c,builder:(ctx)=>StatefulBuilder(builder:(ctx,setDialog)=>AlertDialog(title:Text(record==null?'Log weight':'Edit weight'),content:Column(mainAxisSize:MainAxisSize.min,children:[
+  final saved=await showDialog<bool>(context:c,builder:(ctx)=>StatefulBuilder(builder:(ctx,setDialog)=>AlertDialog(title:Text(record==null?'Log today’s weight':'Edit weight'),content:Column(mainAxisSize:MainAxisSize.min,children:[
     TextField(controller:controller,autofocus:true,keyboardType:const TextInputType.numberWithOptions(decimal:true),decoration:const InputDecoration(labelText:'Weight',suffixText:'kg')),
-    Align(alignment:Alignment.centerLeft,child:TextButton.icon(onPressed:()async{final d=await showDatePicker(context:ctx,initialDate:DateTime.parse(selectedDay),firstDate:DateTime(1900),lastDate:DateTime.now());if(d!=null)setDialog(()=>selectedDay=dayKey(d));},icon:const Icon(Icons.calendar_today_outlined),label:Text(selectedDay==today?'Today · Change date':selectedDay)))
+    ListTile(contentPadding:EdgeInsets.zero,title:Text(selectedDay==today?'Today':selectedDay),subtitle:const Text('Date defaults to today'),trailing:TextButton(onPressed:()async{final d=await showDatePicker(context:ctx,initialDate:DateTime.parse(selectedDay),firstDate:DateTime(1900),lastDate:DateTime.now());if(d!=null)setDialog(()=>selectedDay=dayKey(d));},child:const Text('Change'))),
   ]),actions:[TextButton(onPressed:()=>Navigator.pop(ctx,false),child:const Text('Cancel')),FilledButton(onPressed:()=>Navigator.pop(ctx,true),child:const Text('Save'))])));
   if(saved!=true||!c.mounted){controller.dispose();return;}
   final n=minor(controller.text);controller.dispose();
   if(n==null||n<=0)throw StateError('Enter a positive weight.');
   await s.write((t)async{
     if(record!=null&&record['day']!=selectedDay)await t.delete('measurements',where:'day=?',whereArgs:[record['day']]);
-    final measuredAt=selectedDay==today?DateTime.now().millisecondsSinceEpoch:DateTime.parse('${selectedDay}T12:00:00').millisecondsSinceEpoch;
-    await t.rawInsert('INSERT OR REPLACE INTO measurements(day,weight,measured_at) VALUES(?,?,?)',[selectedDay,n,measuredAt]);
+    await t.rawInsert('INSERT OR REPLACE INTO measurements(day,weight) VALUES(?,?)',[selectedDay,n]);
     await t.execute("UPDATE goals SET current=(SELECT weight FROM measurements ORDER BY day DESC LIMIT 1) WHERE category='Weight loss'");
   });
 });
