@@ -127,7 +127,7 @@ class _PlannerState extends ConsumerState<Planner>{
             const SizedBox(height:4),Text('${current.day}',style:TextStyle(fontSize:16,fontWeight:FontWeight.w700,color:selected?Colors.white:null)),
             const SizedBox(height:5),Container(width:5,height:5,decoration:BoxDecoration(shape:BoxShape.circle,color:taskDot||habitDot?(selected?Colors.white:green):Colors.transparent)),
           ]),
-        );
+        ));
       }))]),
       const SizedBox(height:10),
       filters(['All','Tasks','Habits'],filter,(value)=>setState(()=>filter=value)),
@@ -212,7 +212,25 @@ class LifeHub extends ConsumerWidget{
     return feed([
       Padding(padding:const EdgeInsets.fromLTRB(4,8,4,4),child:Text('Your progress, at a glance',style:Theme.of(c).textTheme.titleLarge?.copyWith(fontWeight:FontWeight.w800))),
       panel(c,[Row(children:[const Icon(Icons.calendar_month_outlined,color:green),const SizedBox(width:8),Text('This week',style:Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700))]),const SizedBox(height:8),
-        Row(children:[for(var i=0;i<7;i++)Expanded(child:Builder(builder:(_){final day=shift(weekStart,i),key=dayKey(day),isToday=key==today,done=completedDays.contains(key);return Container(margin:const EdgeInsets.symmetric(horizontal:2),padding:const EdgeInsets.symmetric(vertical:8, horizontal:1),decoration:BoxDecoration(color:isToday?green.withAlpha(18):null,borderRadius:BorderRadius.circular(12)),child:Column(children:[Text(weekdays[i],style:TextStyle(fontSize:11,fontWeight:isToday?FontWeight.w700:FontWeight.normal)),const SizedBox(height:3),Text('${day.day}',style:TextStyle(fontSize:12,color:isToday?green:null)),const SizedBox(height:5),Icon(Icons.circle,size:9,color:done?green:(day.isAfter(DateTime(now.year,now.month,now.day))?Colors.black12:green.withAlpha(70)))]));})))])]),
+        Row(children:[
+          for(var i=0;i<7;i++) Expanded(child:Builder(builder:(_){
+            final day=shift(weekStart,i);
+            final key=dayKey(day),isToday=key==today,done=completedDays.contains(key);
+            return Container(
+              margin:const EdgeInsets.symmetric(horizontal:2),
+              padding:const EdgeInsets.symmetric(vertical:8,horizontal:1),
+              decoration:BoxDecoration(color:isToday?green.withAlpha(18):null,borderRadius:BorderRadius.circular(12)),
+              child:Column(children:[
+                Text(weekdays[i],style:TextStyle(fontSize:11,fontWeight:isToday?FontWeight.w700:FontWeight.normal)),
+                const SizedBox(height:3),
+                Text('${day.day}',style:TextStyle(fontSize:12,color:isToday?green:null)),
+                const SizedBox(height:5),
+                Icon(Icons.circle,size:9,color:done?green:(day.isAfter(DateTime(now.year,now.month,now.day))?Colors.black12:green.withAlpha(70))),
+              ]),
+            );
+          })),
+        ]),
+      ]),
       panel(c,[heading('Today’s habits'),habitList()]),
       panel(c,[heading('Workout'),if(activeWorkout!=null)...[
           Text('${activeWorkout['name']} · In progress',style:Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700)),

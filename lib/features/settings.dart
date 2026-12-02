@@ -53,7 +53,7 @@ class ReminderPage extends ConsumerWidget{
         final time=TimeOfDay(hour:(r['minute'] as int)~/60,minute:(r['minute'] as int)%60);
         return ListTile(contentPadding:EdgeInsets.zero,leading:Icon(habit?Icons.repeat:Icons.task_alt,color:green),title:Text(row['name']),subtitle:Text('$kind · ${time.format(c)}${row['archived']==1||row['completed']!=null?' · inactive':''}'),trailing:const Icon(Icons.chevron_right),onTap:()=>edit(c,kind,row));
       })]),
-    ]))));
+    ])));
   }
 }
 class SettingsPage extends ConsumerStatefulWidget{

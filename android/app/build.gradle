@@ -6,7 +6,7 @@ plugins {
 android {
     namespace "lk.xtrack.app"
     compileSdk 35
-    ndkVersion = flutter.ndkVersion
+    ndkVersion = "27.0.12077973"
     defaultConfig {
         applicationId "lk.xtrack.app"
         minSdk 23

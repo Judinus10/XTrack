@@ -342,7 +342,7 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
     if (templateId != null) await s.change('workout_templates', templateId, {'banner_asset': asset});
   }
 
-  @override Widget build(BuildContext c, WidgetRef ref) {
+  @override Widget build(BuildContext c) {
     final s = ref.watch(storeProvider);
     final session = s.rows('workout_sessions').where((r) => r['id'] == widget.sessionId).firstOrNull;
     if (session == null) return screen('Workout', feed([note('This workout session is no longer available.')]));
