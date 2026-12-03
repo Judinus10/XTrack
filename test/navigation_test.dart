@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:xtrack/core/store.dart';
 import 'package:xtrack/main.dart';
 
@@ -18,6 +19,7 @@ void main(){
     await tester.pumpWidget(const SizedBox());
   });
   testWidgets('PIN on launch conceals dashboard', (tester) async{
+    FlutterSecureStorage.setMockInitialValues({'pin': '["salt","hash"]'});
     await mount(tester,emptyStore()..hasPin=true);
     expect(find.text('Unlock XTrack'),findsOneWidget);
     expect(find.text('Available balance'),findsNothing);

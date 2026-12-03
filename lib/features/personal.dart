@@ -72,7 +72,7 @@ class _PatternState extends State<PatternPad>{
 }
 Future<String?> pattern(BuildContext c,String title)=>showDialog<String>(context:c,builder:(ctx)=>AlertDialog(title:Text(title),content:Column(mainAxisSize:MainAxisSize.min,children:[const Text('Connect at least four dots'),PatternPad((v)=>Navigator.pop(ctx,v))])));
 Future<void> payout(BuildContext c,Store s,RowData deposit)=>guard(c,()async{
-  final accounts=s.rows('accounts').where((a)=>a['archived']==0&&a['type']!='Fixed deposit');
+  final accounts=s.rows('accounts').where((a)=>a['archived']==0&&a['type']!='Fixed deposit'&&a['demo']==deposit['demo']&&s.accountCurrency(a)==s.accountCurrency(deposit));
   final destination=await showDialog<int>(context:c,builder:(ctx)=>SimpleDialog(title:const Text('Receive payout into'),children:[for(final a in accounts)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,a['id']),child:Text(a['name']))]));
   if(destination==null||!c.mounted)return;
   final principal=s.balance(deposit);

@@ -281,7 +281,10 @@ Future<void> _acknowledgeImageAttachment(BuildContext c, String path) async {
 }
 
 bool _imageIsReferenced(Store store, String path) {
-  return store
+  return store.rows('transactions').any((row) => row['receipt'] == path) ||
+      store.rows('deleted_records').any((row) => row['source'] == 'transactions' &&
+          (row['payload'] as String).contains(jsonEncode(path))) ||
+      store
           .rows('workout_templates')
           .any((row) => row['banner_asset'] == path) ||
       store

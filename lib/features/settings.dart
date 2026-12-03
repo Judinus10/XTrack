@@ -115,7 +115,7 @@ class _SettingsState extends ConsumerState<SettingsPage>{
     return Scaffold(appBar:AppBar(title:Text(widget.security?'Security & backup':'App preferences')),body:SafeArea(child:AbsorbPointer(absorbing:busy,child:feed([
       if(busy)const LinearProgressIndicator(),
       if(!widget.security)...[
-      panel(c,[heading('Appearance'),setting('Theme','theme',['system','light','dark'],'system'),setting('Currency label','currency',['LKR','USD','EUR','GBP','INR'],'LKR'),note('Changing the label keeps the recorded amounts.')]),
+      panel(c,[heading('Appearance'),setting('Theme','theme',['system','light','dark'],'system'),setting('Default and reporting currency','currency',['LKR','USD','EUR','GBP','INR'],'LKR'),note('Existing accounts keep their recorded currency.')]),
       panel(c,[heading('Reminder behavior'),setting('Snooze minutes','snooze',['5','10','15','30','60'],'10'),note('Choose how long a reminder waits before it can alert you again.')]),
       ] else ...[
       panel(c,[heading('App lock'),SwitchListTile(contentPadding:EdgeInsets.zero,title:const Text('Application pattern'),subtitle:const Text('Require your pattern to open XTrack'),value:s.hasPin,onChanged:(v)=>run(()=>pin(s,v))),

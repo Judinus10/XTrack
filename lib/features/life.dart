@@ -31,7 +31,7 @@ Future<String?> choose(BuildContext c, String title, List<String> values) =>
             ])));
 Future<void> addMenu(BuildContext c, int index, DateTime date) async {
   final options = [
-    ['Income', 'Expense', 'Transfer', 'Account', 'Budget', 'Asset'],
+    ['Income', 'Expense', 'Transfer', 'Withdrawal', 'Deposit', 'Account', 'Budget', 'Asset'],
     ['Task', 'Habit', 'Project'],
     [
       'Expense',
@@ -71,13 +71,7 @@ Future<void> addMenu(BuildContext c, int index, DateTime date) async {
     return;
   }
   if (kind == 'Account') {
-    final type = await choose(c, 'Account type', [
-      'Cash',
-      'Bank account',
-      'Savings account',
-      'Digital wallet',
-      'Fixed deposit'
-    ]);
+    final type = await choose(c, 'Account type', financeAccountTypes);
     if (type == null || !c.mounted) return;
     await open(c, Editor(kind: 'Account', initialAccountType: type));
     return;
@@ -85,6 +79,10 @@ Future<void> addMenu(BuildContext c, int index, DateTime date) async {
   if (units.containsKey(kind) ||
       ['Budget', 'Asset', 'Project'].contains(kind)) {
     await entry(c, kind);
+    return;
+  }
+  if (financeKinds.contains(kind)) {
+    await open(c, _FinanceEditor(kind));
     return;
   }
   await open(
@@ -212,15 +210,13 @@ class Records extends ConsumerWidget {
             Builder(builder: (_) {
               String detail;
               if (kind == 'Budget') {
-                final spent = s
-                    .rows('transactions')
-                    .where((t) =>
-                        t['kind'] == 'Expense' &&
-                        t['day'].startsWith(r['month']) &&
-                        (r['category'] == 'All expenses' ||
-                            label(s, 'categories', t['category']) ==
-                                r['category']))
-                    .fold<int>(0, (v, t) => v + (t['amount'] as int));
+                final transactions = s.reportingTransactions().where(
+                    (t) => (t['day'] as String).startsWith(r['month']));
+                final spent = r['category'] == 'All expenses'
+                    ? financeTotal(transactions, 'Expense')
+                    : s.spendingByCategory(transactions).entries.where(
+                        (entry) => label(s, 'categories', entry.key) == r['category'])
+                        .fold<int>(0, (sum, entry) => sum + entry.value);
                 detail =
                     "${r['month']} · ${s.money(spent)} spent · ${s.money(r['amount'] - spent)} remaining";
               } else if (kind == 'Asset') {
@@ -1224,15 +1220,8 @@ class FinanceTools extends ConsumerWidget {
   @override
   Widget build(BuildContext c, WidgetRef ref) {
     final s = ref.watch(storeProvider), loans = s.rows('loans');
-    final debt = loans
-        .where((r) => r['kind'] == 'Debt')
-        .fold<int>(0, (n, l) => n + remaining(s, l));
-    final owed = loans
-        .where((r) => r['kind'] == 'Lending')
-        .fold<int>(0, (n, l) => n + remaining(s, l));
-    final assets = s.rows('accounts').fold<int>(0, (n, a) => n + s.balance(a)) +
-        owed +
-        s.rows('valuations').fold<int>(0, (n, a) => n + (a['value'] as int));
+    final totals = s.financeTotals(excludeDemo: false);
+    final assets = totals.assets, debt = totals.liabilities;
     return screen(
         'Loans & recurring',
         feed([
@@ -1454,10 +1443,11 @@ class _ReportsState extends ConsumerState<ReportsPage> {
     final s = ref.watch(storeProvider);
     bool included(String day) => within(day, range.start, shift(range.end, 1));
     final tx = recent(s).where((r) => included(r['day'])).toList();
+    final reporting = s.reportingTransactions(tx);
     final summary = {
-      'Income': s.money(total(tx, 'Income')),
-      'Expenses': s.money(total(tx, 'Expense')),
-      'Savings': s.money(total(tx, 'Income') - total(tx, 'Expense')),
+      'Income': s.money(total(reporting, 'Income')),
+      'Expenses': s.money(total(reporting, 'Expense')),
+      'Savings': s.money(total(reporting, 'Income') - total(reporting, 'Expense')),
       'Habit check-ins':
           '${s.rows('habit_logs').where((r) => included(r['day'])).length}',
       'Tasks completed':
@@ -1479,26 +1469,38 @@ class _ReportsState extends ConsumerState<ReportsPage> {
         if (s.pref('hidden', '0') == '1')
           throw StateError(
               'Show financial balances before exporting transactions');
+        final enhanced = tx.any((r) => r['activity'] != null ||
+            (r['fee'] as int? ?? 0) != 0 || r['subcategory'] != null ||
+            financeTags(r).isNotEmpty || financeSplits(r).isNotEmpty ||
+            r['receipt'] != null || (r['reference'] ?? '') != '' ||
+            (r['paymentMethod'] ?? '') != '' || r['minute'] != null);
         final rows = <List<dynamic>>[
           [
-            'Date',
-            'Type',
-            'Amount',
-            'Account',
-            'Destination',
-            'Category',
-            'Description'
+            'Date', 'Type', 'Amount', 'Account', 'Destination', 'Category', 'Description',
+            if (enhanced) ...['Time', 'Fee', 'Currency', 'Subcategory', 'Tags',
+              'Splits', 'Payment method', 'Reference', 'Receipt attached',
+              'Transaction ID', 'Original ID', 'Reason', 'Recorded balance', 'Actual balance'],
           ],
           for (final t in tx)
             [
-              t['day'],
-              t['kind'],
-              decimal(t['amount']),
+              t['day'], financeKind(t), decimal(t['amount']),
               label(s, 'accounts', t['account']),
               label(s, 'accounts', t['destination']),
-              label(s, 'categories', t['category']),
-              t['description']
-            ]
+              label(s, 'categories', t['category']), t['description'],
+              if (enhanced) ...[
+                t['minute'] == null ? '' : clock(c, t['minute']),
+                decimal(t['fee'] as int? ?? 0),
+                s.accountCurrency(s.rows('accounts').firstWhere((a) => a['id'] == t['account'])),
+                label(s, 'finance_subcategories', t['subcategory']),
+                financeTags(t).join(', '),
+                financeSplits(t).map((r) =>
+                    "${label(s, 'categories', r['category'])}: ${decimal(r['amount'])}").join(', '),
+                t['paymentMethod'], t['reference'], t['receipt'] != null,
+                t['id'], t['refundOf'], t['reason'],
+                t['recordedBalance'] == null ? '' : decimal(t['recordedBalance']),
+                t['actualBalance'] == null ? '' : decimal(t['actualBalance']),
+              ],
+            ],
         ];
         bytes = Uint8List.fromList(
             utf8.encode(const ListToCsvConverter().convert(rows)));
@@ -1644,7 +1646,7 @@ Future<void> importCsv(BuildContext c, Store s) async {
       lines.first.join('|') !=
           'Date|Type|Amount|Account|Destination|Category|Description')
     throw const FormatException(
-        'Use the columns from the XTrack transaction CSV export');
+        'Select a seven-column transaction CSV. Use an encrypted backup to restore full finance records.');
   final candidates = <RowData>[];
   var skipped = 0;
   int resolve(String table, String name, {String? kind}) {

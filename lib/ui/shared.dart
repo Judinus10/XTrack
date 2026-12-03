@@ -4,7 +4,7 @@ const colors={'Green':green,'Blue':Color(0xff327ac2),'Amber':Color(0xffb47e13),'
 const weekdays=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 Future<T?> open<T>(BuildContext c,Widget page)=>Navigator.push<T>(c,MaterialPageRoute(builder:(_)=>page));
-void edit(BuildContext c,String kind,[RowData? row])=>open(c,Editor(kind:kind,row:row));
+void edit(BuildContext c,String kind,[RowData? row])=>open(c, financeKinds.contains(kind) ? _FinanceEditor(row == null ? kind : financeKind(row), row: row) : Editor(kind:kind,row:row));
 void message(BuildContext c,Object text){if(c.mounted) ScaffoldMessenger.of(c)..hideCurrentSnackBar()..showSnackBar(SnackBar(content:Text(text.toString())));}
 Future<void> guard(BuildContext c,Future<void> Function() action) async {try{await action();}catch(e){if(c.mounted)message(c,e);}}
 Future<bool> confirm(BuildContext c,String title,String body) async =>await showDialog<bool>(context:c,builder:(ctx)=>AlertDialog(title:Text(title),content:Text(body),actions:[
@@ -25,14 +25,13 @@ Widget link(String title,VoidCallback tap)=>TextButton(onPressed:tap,child:Text(
 Widget filters(List<String> choices,String value,ValueChanged<String> change)=>SingleChildScrollView(scrollDirection:Axis.horizontal,
   child:Row(children:[for(final item in choices) Padding(padding:const EdgeInsets.only(right:8),child:ChoiceChip(label:Text(item),selected:item==value,onSelected:(_)=>change(item)))]));
 String label(Store s,String table,dynamic id)=>s.rows(table).where((r)=>r['id']==id).firstOrNull?['name']??'';
-List<RowData> recent(Store s)=>[...s.rows('transactions')]..sort((a,b){final d=(b['day'] as String).compareTo(a['day']);return d==0?(b['id'] as int).compareTo(a['id']):d;});
-Widget txTile(BuildContext c,Store s,RowData r){
-  final transfer=r['kind']=='Transfer',income=r['kind']=='Income';
-  final color=transfer?Colors.blueGrey:income?green:red;
-  return ListTile(contentPadding:EdgeInsets.zero,onTap:()=>edit(c,r['kind'],r),leading:CircleAvatar(backgroundColor:color.withAlpha(24),child:Icon(transfer?Icons.swap_horiz:income?Icons.south_west:Icons.north_east,color:color)),
-    title:Text(transfer?'Transfer':label(s,'categories',r['category'])),subtitle:Text('${label(s,'accounts',r['account'])}${transfer?' → ${label(s,'accounts',r['destination'])}':''}\n${r['day']} ${r['kind']=='Expense'?clock(c,r['minute']):''}'),
-    trailing:Text(s.money(r['amount']),style:TextStyle(color:color,fontWeight:FontWeight.w600)));
-}
+List<RowData> recent(Store s) => [...s.rows('transactions')]..sort((a, b) {
+  final day = (b['day'] as String).compareTo(a['day']);
+  if (day != 0) return day;
+  final minute = (b['minute'] as int? ?? 0).compareTo(a['minute'] as int? ?? 0);
+  return minute != 0 ? minute : (b['id'] as int).compareTo(a['id'] as int);
+});
+Widget txTile(BuildContext c, Store s, RowData r) => _transactionTile(c, s, r);
 Set<String> logs(Store s,RowData h)=>{for(final l in s.rows('habit_logs')) if(l['habit']==h['id']) l['day'] as String};
 Widget meter(double ratio)=>Padding(padding:const EdgeInsets.symmetric(vertical:8),child:ClipRRect(borderRadius:BorderRadius.circular(8),child:LinearProgressIndicator(minHeight:7,value:ratio.clamp(0,1).toDouble())));
 Future<void> quick(BuildContext c) async {

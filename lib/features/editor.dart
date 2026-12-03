@@ -15,20 +15,18 @@ class _EditorState extends ConsumerState<Editor>{
   int? minute;
   bool busy=false;
   String get kind=>widget.kind;
-  bool get tx=>['Income','Expense','Transfer'].contains(kind);
-  String get table=>tx?'transactions':{'Account':'accounts','Task':'tasks','Habit':'habits','Goal':'goals'}[kind]!;
+  String get table=>{'Account':'accounts','Task':'tasks','Habit':'habits','Goal':'goals'}[kind]!;
   @override void initState(){
     super.initState();
     final s=ref.read(storeProvider);
     v={ 'day':widget.initialDay??today,'type':widget.initialAccountType??'Cash','start':today,'days':127,'priority':'Medium','icon':'Leaf','color':'Green',
       'category':kind=='Goal'?'Personal':kind=='Task'?'Personal':null,'project':widget.initialProject,...?widget.row};
-    for(final key in ['name','description','amount','opening','unit','current','target','expected','bank','taskCategory']){
+    for(final key in ['name','description','opening','unit','current','target','expected','bank','notes','taskCategory']){
       final raw=key=='taskCategory'?v['category']:v[key];
-      final initial=['amount','opening','current','target','expected'].contains(key)?
+      final initial=['opening','current','target','expected'].contains(key)?
         raw!=null?decimal(raw as int):['opening','current'].contains(key)?'0':'':raw?.toString()??'';
       fields[key]=TextEditingController(text:initial);
     }
-    if(kind=='Expense' && widget.row==null)v['minute']=DateTime.now().hour*60+DateTime.now().minute;
     v['stage']??='To Do';
     if(kind=='Account'&&widget.row==null)v['icon']='Wallet';
     if(kind=='Goal'&&widget.row==null)v['icon']='Flag';
@@ -43,19 +41,13 @@ class _EditorState extends ConsumerState<Editor>{
       decoration:InputDecoration(labelText:title,counterText:''),
       validator:(raw){final text=raw?.trim()??'';if(required&&text.isEmpty)return 'Enter $title';
         if(numeric){final n=minor(text);if(n==null)return 'Use up to 12 digits and two decimal places';
-          if(!negative && (n<0 || (['amount','target'].contains(key)&&n==0)))return 'Enter a valid positive value';}return null;});
+          if(!negative && (n<0 || (key=='target'&&n==0)))return 'Enter a valid positive value';}return null;});
   }
   Widget pick(String key,String title,List<String> values)=>DropdownButtonFormField<String>(
-    value:v[key],decoration:InputDecoration(labelText:title),items:[for(final x in values) DropdownMenuItem(value:x,child:Text(x))],onChanged:(x)=>setState(()=>v[key]=x));
-  Widget recordPick(String key,String title,List<RowData> records){
-    final current=v[key];if(!records.any((r)=>r['id']==current))v[key]=records.firstOrNull?['id'];
-    return DropdownButtonFormField<int>(value:v[key],isExpanded:true,decoration:InputDecoration(labelText:title),
-      items:[for(final row in records)DropdownMenuItem<int>(value:row['id'],child:Text(row['name']))],
-      validator:(x)=>x==null?'Choose $title':null,onChanged:(x)=>setState(()=>v[key]=x));
-  }
+    value:v[key],isExpanded:true,decoration:InputDecoration(labelText:title),items:[for(final x in values) DropdownMenuItem(value:x,child:Text(x))],onChanged:(x)=>setState(()=>v[key]=x));
   Future<void> date() async {
-    final d=await showDatePicker(context:context,initialDate:DateTime.parse(v['day']),firstDate:DateTime(1900),lastDate:tx?DateTime.now():DateTime(2200));
-    if(d!=null)setState(()=>v['day']=dayKey(d));
+    final d=await showDatePicker(context:context,initialDate:DateTime.parse(v['day']),firstDate:DateTime(1900),lastDate:DateTime(2200));
+    if(d!=null&&mounted)setState(()=>v['day']=dayKey(d));
   }
   Future<void> save() async {
     if(busy||!form.currentState!.validate())return;
@@ -66,10 +58,8 @@ class _EditorState extends ConsumerState<Editor>{
       String f(String k)=>fields[k]!.text.trim();
       final look={'icon':v['icon'],'color':v['color']};
       final RowData record;
-      if(tx){
-        record={'kind':kind,'minute':kind=='Expense'?v['minute']:null,'amount':minor(f('amount')),'day':v['day'],'account':v['account'],'category':kind=='Transfer'?null:v['category'],'destination':kind=='Transfer'?v['destination']:null,'description':f('description')};
-      }else if(kind=='Account'){
-        record={'name':f('name'),'type':v['type'],'bank':f('bank'),'expected':minor(f('expected')),'started':v['started']??today,'maturityMinute':v['maturityMinute']??540,'maturity':v['type']=='Fixed deposit'?(v['maturity']??today):null,'opening':minor(f('opening')),...look};
+      if(kind=='Account'){
+        record={'name':f('name'),'type':v['type'],'bank':f('bank'),'expected':minor(f('expected')),'started':v['started']??today,'maturityMinute':v['maturityMinute']??540,'maturity':v['type']=='Fixed deposit'?(v['maturity']??today):null,'opening':minor(f('opening')),'notes':f('notes'),'currency':v['currency'],'available':v['available'],'created':v['created']??(widget.row==null?today:null),...look};
       }else if(kind=='Habit'){
         record={'name':f('name'),'start':v['start'],'days':v['days'],...look};
       }else if(kind=='Task'){
@@ -79,7 +69,11 @@ class _EditorState extends ConsumerState<Editor>{
       }
       if(record['category']=='Weight loss' && record['baseline']<=record['target'])throw StateError('Target must be below starting weight');
       if(kind=='Task'&&v['endMinute']!=null&&(v['startMinute']==null||v['endMinute']<=v['startMinute']))throw StateError('End time must follow start time');
-      await s.save(table,record,id:widget.row?['id'],minute:minute);
+      if(kind=='Account'){
+        await s.saveFinanceAccount(record,id:widget.row?['id']);
+      }else{
+        await s.save(table,record,id:widget.row?['id'],minute:minute);
+      }
       if(mounted) Navigator.pop(context);
     });
     if(mounted)setState(()=>busy=false);
@@ -97,26 +91,26 @@ class _EditorState extends ConsumerState<Editor>{
   }
   @override Widget build(BuildContext c){
     final s=ref.watch(storeProvider);
-    final accounts=s.rows('accounts').where((r)=>r['demo']==(widget.row?['demo']??0) && (r['archived']==0||r['id']==widget.row?['account']||r['id']==widget.row?['destination'])).toList();
     final widgets=<Widget>[
-      if(!tx) field('name',kind=='Task'?'Title':'Name'),
-      if(tx)...[
-        if(kind=='Expense')ListTile(title:const Text('Expense time'),subtitle:Text(clock(c,v['minute'])),onTap:()async{final t=await showTimePicker(context:c,initialTime:TimeOfDay.now());if(t!=null)setState(()=>v['minute']=t.hour*60+t.minute);}),
-        field('amount','Amount (${s.pref('currency','LKR')})',numeric:true),
-        recordPick('account','Account',accounts),
-        if(kind=='Transfer')recordPick('destination','Destination account',accounts.where((r)=>r['id']!=v['account']).toList()),
-        if(accounts.length<(kind=='Transfer'?2:1))link('Create account',()=>edit(c,'Account')),
-        if(kind!='Transfer')...[
-          recordPick('category','Category',s.rows('categories').where((r)=>r['kind']==kind).toList()),
-          link('Add custom category',() async {
-            final name=await prompt(c,'Category name');if(name==null||!c.mounted)return;
-            if(name.isEmpty||name.length>80){message(c,'Enter 1–80 characters');return;}
-            await guard(c,() async {await s.save('categories',{'name':name,'kind':kind});if(mounted)setState(()=>v['category']=s.rows('categories').firstWhere((r)=>r['name']==name&&r['kind']==kind)['id']);});
-          })],
-        field('description','Description (optional)',required:false)],
-      if(kind=='Account')...[pick('type','Account type',['Cash','Bank account','Savings account','Digital wallet','Fixed deposit']),field('opening','Opening balance',numeric:true,negative:true)],
+      field('name',kind=='Task'?'Title':'Name'),
+      if(kind=='Account')...[
+        pick('type','Account type',financeAccountTypes),
+        field('opening','Opening balance',numeric:true,negative:true),
+        if(v['type']!='Fixed deposit') field('bank','Institution (optional)',required:false),
+        DropdownButtonFormField<String>(
+          value:v['currency']??s.pref('currency','LKR'), decoration:const InputDecoration(labelText:'Account currency'),
+          items:[for(final currency in ['LKR','USD','EUR','GBP','INR'])
+              DropdownMenuItem(value:currency,child:Text(currency))],
+          onChanged:(currency)=>setState(()=>v['currency']=currency)),
+        field('notes','Notes (optional)',required:false),
+        if(!['Credit card','Fixed deposit'].contains(v['type'])) SwitchListTile(
+          contentPadding:EdgeInsets.zero,
+          title:const Text('Include in available balance'),
+          value:(v['available']??(v['type']=='Investment account'?0:1))==1,
+          onChanged:(value)=>setState(()=>v['available']=value?1:0)),
+      ],
       if(kind=='Account'&&v['type']=='Fixed deposit')...[
-        field('bank','Bank name'),field('expected','Expected payout',numeric:true),
+        field('bank','Institution (optional)',required:false),field('expected','Expected payout',numeric:true),
         ListTile(title:Text('Start date · ${v['started']??today}'),onTap:()async{final d=await showDatePicker(context:c,initialDate:DateTime.parse(v['started']??today),firstDate:DateTime(1900),lastDate:DateTime.now());if(d!=null)setState(()=>v['started']=dayKey(d));}),
         ListTile(title:Text('Reminder · ${clock(c,v['maturityMinute']??540)}'),onTap:()async{final t=await showTimePicker(context:c,initialTime:const TimeOfDay(hour:9,minute:0));if(t!=null)setState(()=>v['maturityMinute']=t.hour*60+t.minute);}),
       ],if(kind=='Account'&&v['type']=='Fixed deposit')ListTile(title:const Text('Maturity date'),subtitle:Text(v['maturity']??today),onTap:()async{final d=await showDatePicker(context:c,initialDate:DateTime.parse(v['maturity']??today),firstDate:DateTime(1900),lastDate:DateTime(2200));if(d!=null)setState(()=>v['maturity']=dayKey(d));}),
@@ -126,11 +120,11 @@ class _EditorState extends ConsumerState<Editor>{
         DropdownButtonFormField<int>(value:v['project'],decoration:const InputDecoration(labelText:'Project'),items:[const DropdownMenuItem<int>(value:null,child:Text('No project')),for(final p in s.rows('projects'))DropdownMenuItem<int>(value:p['id'],child:Text(p['name']))],onChanged:(id)=>setState(()=>v['project']=id)),
         for(final key in ['startMinute','endMinute'])ListTile(title:Text(key=='startMinute'?'Start time':'End time'),subtitle:Text(clock(c,v[key])),onTap:()async{final t=await showTimePicker(context:c,initialTime:TimeOfDay.now());if(t!=null)setState(()=>v[key]=t.hour*60+t.minute);})
       ],if(kind=='Goal')...[pick('category','Category',['Financial','Personal','Learning','Fitness','Weight loss','Custom']),if(v['category']!='Weight loss')field('unit','Unit (e.g. LKR, hours)'),note('A unit describes what you measure: kg, hours, books or LKR.'),field('target','Target',numeric:true),field('current','Current progress',numeric:true)],
-      if(tx||kind=='Goal'||kind=='Task')ListTile(title:Text(kind=='Goal'?'Deadline':tx?'Date':'Due date'),subtitle:Text(v['day']),trailing:const Icon(Icons.calendar_today_outlined),onTap:date),
+      if(kind=='Goal'||kind=='Task')ListTile(title:Text(kind=='Goal'?'Deadline':'Due date'),subtitle:Text(v['day']),trailing:const Icon(Icons.calendar_today_outlined),onTap:date),
       if(kind=='Habit')...[heading('Scheduled days'),Wrap(spacing:6,children:[for(var i=0;i<7;i++)FilterChip(label:Text(weekdays[i]),selected:((v['days'] as int)&(1<<i))!=0,onSelected:(_)=>setState(()=>v['days']=(v['days'] as int)^(1<<i)))])],
       if(kind=='Habit'||kind=='Task') ListTile(title:const Text('Reminder'),subtitle:Text(minute==null?'Off':TimeOfDay(hour:minute!~/60,minute:minute!%60).format(c)),trailing:minute==null?const Icon(Icons.alarm_add):IconButton(tooltip:'Remove reminder',icon:const Icon(Icons.clear),onPressed:()=>setState(()=>minute=null)),
         onTap:() async {final t=await showTimePicker(context:c,initialTime:minute==null?const TimeOfDay(hour:9,minute:0):TimeOfDay(hour:minute!~/60,minute:minute!%60));if(t!=null&&mounted)setState(()=>minute=t.hour*60+t.minute);}),
-      if(!tx&&kind!='Task')...[pick('icon','Icon',icons.keys.toList()),pick('color','Color',colors.keys.toList())],
+      if(kind!='Task')...[pick('icon','Icon',icons.keys.toList()),pick('color','Color',colors.keys.toList())],
       if(widget.row!=null && (kind=='Task'||kind=='Goal'))CheckItems(kind,widget.row!['id']),
       if(widget.row!=null && ['Account','Habit'].contains(kind))OutlinedButton(onPressed:busy?null:()=>action(true),child:Text(widget.row!['archived']==1?'Unarchive':'Archive')),
       if(widget.row!=null && kind!='Account')TextButton(onPressed:busy?null:()=>action(false),child:const Text('Delete record',style:TextStyle(color:red)))];

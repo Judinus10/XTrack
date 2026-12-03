@@ -11,7 +11,7 @@ List<Bucket> buckets(String period){
     (start:DateTime(now.year,now.month,d),end:DateTime(now.year,now.month,(d+7).clamp(1,DateTime(now.year,now.month+1,0).day+1).toInt()),label:'$d')];
 }
 bool within(String day,DateTime start,DateTime end)=>day.compareTo(dayKey(start))>=0&&day.compareTo(dayKey(end))<0;
-int total(Iterable<RowData> rows,String kind)=>rows.where((r)=>r['kind']==kind).fold(0,(n,r)=>n+(r['amount'] as int));
+int total(Iterable<RowData> rows,String kind)=>financeTotal(rows,kind);
 const plotColors=[green,Color(0xff408cae),Color(0xffe29c4a),Color(0xff8d74c4),Color(0xffe67980)];
 Widget legend(String name,Color color)=>Row(mainAxisSize:MainAxisSize.min,children:[Icon(Icons.circle,size:9,color:color),const SizedBox(width:5),Text(name)]);
 FlTitlesData axis(List<String> labels)=>FlTitlesData(topTitles:const AxisTitles(),rightTitles:const AxisTitles(),leftTitles:AxisTitles(sideTitles:SideTitles(showTitles:true,reservedSize:40,getTitlesWidget:(v,m){
@@ -29,19 +29,19 @@ Widget bars(List<String> labels,List<List<double>> series,List<String> names,Lis
 }
 Widget cashFlow(Store s,List<Bucket> b){
   if(s.pref('hidden','0')=='1')return note('Balances hidden');
-  List<double> values(String kind)=>[for(final p in b)total(s.rows('transactions').where((r)=>within(r['day'],p.start,p.end)),kind)/100];
+  List<double> values(String kind)=>[for(final p in b)total(s.reportingTransactions().where((r)=>within(r['day'],p.start,p.end)),kind)/100];
   return bars([for(final p in b)p.label],[values('Income'),values('Expense')],['Income','Expenses'],[green,red]);
 }
 Widget donut(Store s,List<RowData> records){
   if(s.pref('hidden','0')=='1')return note('Balances hidden');
-  final sums=<String,int>{};
-  for(final r in records.where((r)=>r['kind']=='Expense')){
-    final name=label(s,'categories',r['category']);sums[name]=(sums[name]??0)+(r['amount'] as int);
-  }
-  final entries=sums.entries.toList()..sort((a,b)=>b.value.compareTo(a.value));
+  final entries = s.spendingByCategory(records).entries
+      .map((entry) => MapEntry(label(s, 'categories', entry.key), entry.value))
+      .where((entry) => entry.value != 0).toList()
+    ..sort((a,b)=>b.value.compareTo(a.value));
+  final positive = entries.where((entry) => entry.value > 0).toList();
   if(entries.isEmpty)return note('No expenses in this period.');
-  return Column(children:[SizedBox(height:155,child:PieChart(PieChartData(centerSpaceRadius:39,sectionsSpace:2,sections:[
-    for(var i=0;i<entries.length;i++) PieChartSectionData(value:entries[i].value.toDouble(),color:plotColors[i%plotColors.length],radius:24,showTitle:false)]))),
+  return Column(children:[if(positive.isNotEmpty) SizedBox(height:155,child:PieChart(PieChartData(centerSpaceRadius:39,sectionsSpace:2,sections:[
+    for(var i=0;i<positive.length;i++) PieChartSectionData(value:positive[i].value.toDouble(),color:plotColors[i%plotColors.length],radius:24,showTitle:false)]))),
     for(var i=0;i<entries.length;i++)ListTile(dense:true,contentPadding:EdgeInsets.zero,leading:Icon(Icons.circle,color:plotColors[i%plotColors.length],size:12),title:Text(entries[i].key),trailing:Text(s.money(entries[i].value)))]);
 }
 class Analytics extends ConsumerStatefulWidget{
@@ -53,13 +53,13 @@ class _AnalyticsState extends ConsumerState<Analytics>{
   @override Widget build(BuildContext c){
     final s=ref.watch(storeProvider),b=buckets(period);
     final labels=b.map((p)=>p.label).toList();
-    final records=s.rows('transactions').where((r)=>within(r['day'],b.first.start,b.last.end)).toList();
+    final records=s.reportingTransactions().where((r)=>within(r['day'],b.first.start,b.last.end)).toList();
     final spots=<FlSpot>[];
     for(var i=0;i<b.length;i++){
       if(dayKey(b[i].start).compareTo(today)>0)break;
       final end=shift(b[i].end,-1);
       final until=end.isAfter(DateTime.now())?today:dayKey(end);
-      spots.add(FlSpot(i.toDouble(),s.rows('accounts').where((a)=>a['type']!='Fixed deposit').fold<int>(0,(n,a)=>n+s.balance(a,until:until))/100));
+      spots.add(FlSpot(i.toDouble(),s.financeTotals(excludeDemo:false,until:until).available/100));
     }
     final habits=[for(final p in b)s.rows('habit_logs').where((r)=>within(r['day'],p.start,p.end)).length.toDouble()];
     final done=[for(final p in b)s.rows('tasks').where((r)=>r['completed']!=null&&within(r['completed'],p.start,p.end)).length.toDouble()];

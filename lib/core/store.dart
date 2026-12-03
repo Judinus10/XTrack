@@ -10,6 +10,7 @@ import 'vault.dart';
 import 'alarms.dart';
 import 'body_measurements.dart';
 part 'demo.dart';
+part 'finance.dart';
 part 'measurement_records.dart';
 part 'exercise_seed.dart';
 part 'workout_records.dart';
@@ -21,7 +22,9 @@ final storeProvider = ChangeNotifierProvider<Store>(
 const tables = [
   'categories',
   'accounts',
+  'finance_subcategories',
   'transactions',
+  'finance_templates',
   'habits',
   'habit_schedules',
   'habit_logs',
@@ -54,7 +57,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 18;
+const schemaVersion = 19;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -114,16 +117,16 @@ class Store extends ChangeNotifier {
       } else if (v == 17) {
         if (await _workoutSchemaNeedsRepair(db))
           await _migrateWorkoutTables(db);
-      } else if (v != 15 || to < schemaVersion) {
+      } else if (v < 19 && (v != 15 || to < 18)) {
         await _applyAsset(db, v, repairOnly: v == 9 && to >= 14);
       }
     }
     if (from < 8 && to >= 8) await _migrateWorkoutSchedule(db);
-    if (to >= schemaVersion) await _repairSchema(db);
+    if (to >= 18) await _repairSchema(db, version: to);
   }
 
   static const _requiredColumns = <String, List<String>>{
-    'categories': ['id', 'name', 'kind'],
+    'categories': ['id', 'name', 'kind', 'archived'],
     'accounts': [
       'id',
       'name',
@@ -137,7 +140,11 @@ class Store extends ChangeNotifier {
       'maturityMinute',
       'expected',
       'started',
-      'bank'
+      'bank',
+      'currency',
+      'notes',
+      'created',
+      'available'
     ],
     'transactions': [
       'id',
@@ -149,8 +156,23 @@ class Store extends ChangeNotifier {
       'day',
       'minute',
       'description',
-      'demo'
+      'demo',
+      'activity',
+      'fee',
+      'subcategory',
+      'refundOf',
+      'paymentMethod',
+      'reference',
+      'receipt',
+      'tags',
+      'splits',
+      'reason',
+      'requestId',
+      'actualBalance',
+      'recordedBalance'
     ],
+    'finance_subcategories': ['id', 'category', 'name', 'archived'],
+    'finance_templates': ['id', 'name', 'sample'],
     'habits': [
       'id',
       'name',
@@ -415,6 +437,10 @@ class Store extends ChangeNotifier {
             .map((row) => row['name'] as String)
             .toSet();
     if (!views.contains('ledger_entries')) return true;
+    final ledgerSql = (await db.rawQuery(
+            "SELECT sql FROM sqlite_master WHERE name='ledger_entries'"))
+        .single['sql'];
+    if (ledgerSql is! String || !ledgerSql.contains('-amount-fee')) return true;
 
     final requirements = [
       for (final entry in _requiredColumns.entries)
@@ -458,7 +484,8 @@ class Store extends ChangeNotifier {
     return _workoutSchemaNeedsRepair(db);
   }
 
-  static Future<void> _repairSchema(DatabaseExecutor db) async {
+  static Future<void> _repairSchema(DatabaseExecutor db,
+      {int version = schemaVersion}) async {
     await _assertQuickIntegrity(db);
     await _assertForeignKeys(db);
     final scheduleExisted = await _tableExists(db, 'workout_schedule');
@@ -466,35 +493,45 @@ class Store extends ChangeNotifier {
         await _tableExists(db, 'xtrack_workout_schedule_backup') ||
             await _tableExists(db, 'xtrack_workout_schedule_backup',
                 temporary: true);
-    await _ensureBaseTables(db, schemaVersion);
-    for (var v = 1; v < schemaVersion; v++) {
+    await _ensureBaseTables(db, version);
+    for (var v = 1; v < 18; v++) {
       if (v == 10) continue;
       await _applyAsset(db, v, repairOnly: true);
     }
     if (await _workoutSchemaNeedsRepair(db)) {
       await _migrateWorkoutTables(db);
     }
-    await _applyAsset(db, schemaVersion);
+    await _applyAsset(db, 18);
+    if (version >= 19) {
+      await _applyAsset(db, 19);
+      await _assignLegacyAccountCurrency(db);
+      await _seedFinanceCategories(db);
+    }
     await _seedExerciseCatalog(db);
     await _backfillWorkoutSnapshots(db);
     if (!scheduleExisted && !scheduleBackupExists) {
       await _migrateWorkoutSchedule(db);
     }
-    for (final entry in _requiredColumns.entries) {
-      final columns = (await db.rawQuery('PRAGMA table_info(${entry.key})'))
-          .map((row) => (row['name'] as String).toLowerCase())
-          .toSet();
-      final missing = entry.value
-          .where((column) => !columns.contains(column.toLowerCase()))
-          .toList();
-      if (missing.isNotEmpty) {
-        throw StateError(
-            'Database schema repair could not add ${entry.key}: ${missing.join(', ')}');
+    if (version >= 19)
+      for (final entry in _requiredColumns.entries) {
+        final columns = (await db.rawQuery('PRAGMA table_info(${entry.key})'))
+            .map((row) => (row['name'] as String).toLowerCase())
+            .toSet();
+        final missing = entry.value
+            .where((column) => !columns.contains(column.toLowerCase()))
+            .toList();
+        if (missing.isNotEmpty) {
+          throw StateError(
+              'Database schema repair could not add ${entry.key}: ${missing.join(', ')}');
+        }
       }
-    }
     await _assertQuickIntegrity(db);
     await _assertForeignKeys(db);
   }
+
+  static Future<void> _assignLegacyAccountCurrency(DatabaseExecutor db) =>
+      db.execute("UPDATE accounts SET currency=COALESCE("
+          "(SELECT value FROM settings WHERE key='currency'),'LKR') WHERE currency IS NULL");
 
   static Future<bool> _tableExists(DatabaseExecutor db, String table,
       {bool temporary = false}) async {
@@ -1139,12 +1176,12 @@ class Store extends ChangeNotifier {
   String pref(String key, String fallback) =>
       rows('settings').where((r) => r['key'] == key).firstOrNull?['value'] ??
       fallback;
-  String money(int cents) {
+  String money(int cents, {String? currency}) {
     if (pref('hidden', '0') == '1') return '••••';
     final parts = decimal(cents).split('.');
     final grouped = parts.first
         .replaceAllMapped(RegExp(r'(\d)(?=(\d{3})+$)'), (m) => '${m[1]},');
-    return "${pref('currency', 'LKR')} $grouped.${parts.last}";
+    return "${currency ?? pref('currency', 'LKR')} $grouped.${parts.last}";
   }
 
   Future<void> refresh() async {
@@ -1223,6 +1260,9 @@ class Store extends ChangeNotifier {
     _pending = job.catchError((Object _) {});
     return job;
   }
+
+  Future<void> saveFinance(RowData input, {int? id, int? actualBalance}) =>
+      this._saveFinance(input, id: id, actualBalance: actualBalance);
 
   Future<void> setting(String key, String value) => write((t) async {
         await t.insert('settings', {'key': key, 'value': value},
@@ -1319,12 +1359,36 @@ class Store extends ChangeNotifier {
             'payload': jsonEncode(bundle)
           });
         }
+        if (table == 'transactions' &&
+            rows.first['activity'] == 'Balance adjustment') {
+          throw StateError('Reconcile again to correct an adjustment');
+        }
+        if (table == 'transactions' &&
+            (await t.query('transactions',
+                    where: 'refundOf=?', whereArgs: [id], limit: 1))
+                .isNotEmpty) {
+          throw StateError(
+              'Delete the linked refunds before deleting this purchase');
+        }
         await t.delete(table, where: 'id=?', whereArgs: [id]);
       }, reschedule: true);
   Future<void> recover(RowData deleted) => write((t) async {
         final bundle = jsonDecode(deleted['payload']) as Map;
         for (final name in tables.where(bundle.containsKey)) {
           for (final row in bundle[name]) {
+            if (name == 'transactions' && row['refundOf'] != null) {
+              final purchase =
+                  await _financeRow(t, 'transactions', row['refundOf']);
+              final refunded = await _refundTotal(t, row['refundOf']);
+              if (purchase == null ||
+                  financeKind(purchase) != 'Expense' ||
+                  (purchase['amount'] as int) <
+                      refunded + (row['amount'] as int) ||
+                  _financeOrder(purchase, Map<String, Object?>.from(row)) > 0) {
+                throw StateError(
+                    'This refund no longer matches an eligible purchase balance');
+              }
+            }
             await t.insert(name, Map<String, Object?>.from(row));
           }
         }
@@ -1357,10 +1421,14 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
                 .contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
+        if (backup['version'] < 19 && records is Map) {
+          records['finance_subcategories'] = [];
+          records['finance_templates'] = [];
+        }
         if (backup['version'] < 18 && records is Map) {
           records['exercise_alternatives'] = [];
         }
@@ -1430,6 +1498,8 @@ class Store extends ChangeNotifier {
         }
         if (legacySchedule) await _migrateWorkoutSchedule(t);
         await _seedExerciseCatalog(t);
+        await _assignLegacyAccountCurrency(t);
+        await _seedFinanceCategories(t);
         await _backfillWorkoutSnapshots(t);
         if ((await t.rawQuery('PRAGMA foreign_key_check')).isNotEmpty)
           throw const FormatException('Invalid relationships');
@@ -1446,5 +1516,7 @@ class Store extends ChangeNotifier {
           await t.execute(stmt);
         }
         await _seedExerciseCatalog(t);
+        await _assignLegacyAccountCurrency(t);
+        await _seedFinanceCategories(t);
       }, reschedule: true);
 }
