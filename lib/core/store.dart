@@ -10,6 +10,7 @@ import 'vault.dart';
 import 'alarms.dart';
 part 'demo.dart';
 part 'exercise_seed.dart';
+part 'workout_records.dart';
 
 final storeProvider = ChangeNotifierProvider<Store>(
     (ref) => throw StateError('Store not initialized'));
@@ -48,7 +49,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 14;
+const schemaVersion = 15;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -105,7 +106,7 @@ class Store extends ChangeNotifier {
     for (var v = from + 1; v <= to; v++) {
       if (v == 10) {
         await _migrateWorkoutTables(db);
-      } else {
+      } else if (v != 15) {
         await _applyAsset(db, v, repairOnly: v == 9 && to >= 14);
       }
     }
@@ -259,9 +260,24 @@ class Store extends ChangeNotifier {
       'ended',
       'active_exercise',
       'notes',
-      'rest_until'
+      'rest_until',
+      'paused_at',
+      'paused_set',
+      'paused_ms',
+      'rest_started',
+      'rest_set',
+      'rest_remaining',
+      'description',
+      'planned_minutes'
     ],
-    'workout_session_exercises': ['id', 'session', 'exercise', 'position'],
+    'workout_session_exercises': [
+      'id',
+      'session',
+      'exercise',
+      'position',
+      'snapshot',
+      'skipped'
+    ],
     'workout_sets': [
       'id',
       'session',
@@ -272,7 +288,8 @@ class Store extends ChangeNotifier {
       'elapsed_seconds',
       'started_at',
       'completed_at',
-      'effort'
+      'effort',
+      'details'
     ],
     'body_measurements': [
       'id',
@@ -430,6 +447,7 @@ class Store extends ChangeNotifier {
     }
     await _applyAsset(db, schemaVersion);
     await _seedExerciseCatalog(db);
+    await _backfillWorkoutSnapshots(db);
     if (!scheduleExisted && !scheduleBackupExists) {
       await _migrateWorkoutSchedule(db);
     }
@@ -614,7 +632,15 @@ class Store extends ChangeNotifier {
         ended INTEGER,
         active_exercise INTEGER,
         notes TEXT NOT NULL DEFAULT '',
-        rest_until INTEGER
+        rest_until INTEGER,
+        paused_at INTEGER,
+        paused_set INTEGER,
+        paused_ms INTEGER NOT NULL DEFAULT 0,
+        rest_started INTEGER,
+        rest_set INTEGER,
+        rest_remaining INTEGER,
+        description TEXT NOT NULL DEFAULT '',
+        planned_minutes INTEGER
       )
     ''');
     await db.execute('''
@@ -623,6 +649,8 @@ class Store extends ChangeNotifier {
         session INTEGER NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
         exercise INTEGER NOT NULL REFERENCES exercise_catalog(id),
         position INTEGER NOT NULL DEFAULT 0,
+        snapshot TEXT NOT NULL DEFAULT '',
+        skipped INTEGER NOT NULL DEFAULT 0,
         UNIQUE(session,exercise)
       )
     ''');
@@ -638,6 +666,7 @@ class Store extends ChangeNotifier {
         started_at INTEGER,
         completed_at INTEGER,
         effort REAL,
+        details TEXT NOT NULL DEFAULT '{}',
         UNIQUE(session,exercise,set_no)
       )
     ''');
@@ -749,6 +778,14 @@ class Store extends ChangeNotifier {
           'active_exercise': integer(['active_exercise']),
           'notes': text(['notes']),
           'rest_until': integer(['rest_until']),
+          'paused_at': integer(['paused_at']),
+          'paused_set': integer(['paused_set']),
+          'paused_ms': integer(['paused_ms']) ?? 0,
+          'rest_started': integer(['rest_started']),
+          'rest_set': integer(['rest_set']),
+          'rest_remaining': integer(['rest_remaining']),
+          'description': text(['description']),
+          'planned_minutes': integer(['planned_minutes']),
         };
       case 'workout_session_exercises':
         final session = integer(['session', 'session_id']);
@@ -762,6 +799,8 @@ class Store extends ChangeNotifier {
           'session': session,
           'exercise': exercise,
           'position': integer(['position', 'order_index']) ?? 0,
+          'snapshot': text(['snapshot']),
+          'skipped': integer(['skipped']) ?? 0,
         };
       case 'workout_sets':
         final session = integer(['session', 'session_id']);
@@ -785,6 +824,7 @@ class Store extends ChangeNotifier {
           'effort': effort is num
               ? effort.toDouble()
               : (effort is String ? double.tryParse(effort) : null),
+          'details': value(['details'])?.toString() ?? '{}',
         };
       case 'workout_schedule':
         final weekday = integer(['weekday', 'day_of_week']);
@@ -864,6 +904,14 @@ class Store extends ChangeNotifier {
           if (has(['active_exercise'])) 'active_exercise',
           if (has(['notes'])) 'notes',
           if (has(['rest_until'])) 'rest_until',
+          if (has(['paused_at'])) 'paused_at',
+          if (has(['paused_set'])) 'paused_set',
+          if (has(['paused_ms'])) 'paused_ms',
+          if (has(['rest_started'])) 'rest_started',
+          if (has(['rest_set'])) 'rest_set',
+          if (has(['rest_remaining'])) 'rest_remaining',
+          if (has(['description'])) 'description',
+          if (has(['planned_minutes'])) 'planned_minutes',
         };
       case 'workout_session_exercises':
         return {
@@ -871,6 +919,8 @@ class Store extends ChangeNotifier {
           if (has(['session', 'session_id'])) 'session',
           if (has(['exercise', 'exercise_id'])) 'exercise',
           if (has(['position', 'order_index'])) 'position',
+          if (has(['snapshot'])) 'snapshot',
+          if (has(['skipped'])) 'skipped',
         };
       case 'workout_sets':
         return {
@@ -884,6 +934,7 @@ class Store extends ChangeNotifier {
           if (has(['started_at'])) 'started_at',
           if (has(['completed_at'])) 'completed_at',
           if (has(['effort'])) 'effort',
+          if (has(['details'])) 'details',
         };
       case 'workout_schedule':
         return {
@@ -988,6 +1039,7 @@ class Store extends ChangeNotifier {
 
   Future<void> refresh() async {
     await db.transaction((t) async {
+      await _observeWorkoutDay(t);
       await t.delete('deleted_records',
           where: 'removed<?', whereArgs: [dayKey(shift(DateTime.now(), -30))]);
       for (final rule in await t.query('recurring',
@@ -1194,7 +1246,7 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
                 .contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
@@ -1264,6 +1316,7 @@ class Store extends ChangeNotifier {
         }
         if (legacySchedule) await _migrateWorkoutSchedule(t);
         await _seedExerciseCatalog(t);
+        await _backfillWorkoutSnapshots(t);
         if ((await t.rawQuery('PRAGMA foreign_key_check')).isNotEmpty)
           throw const FormatException('Invalid relationships');
       }, reschedule: true);

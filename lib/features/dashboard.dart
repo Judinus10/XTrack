@@ -8,7 +8,8 @@ Widget overview(BuildContext c,Store s,List<RowData> records,{bool excludeDemo=f
       Wrap(spacing:28,runSpacing:8,children:[for(final kind in ['Income','Expense'])Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(kind,style:const TextStyle(color:Colors.white70)),Text(s.money(total(records,kind)),style:const TextStyle(fontWeight:FontWeight.w600))])])])));
 }
 class Dashboard extends ConsumerWidget{
-  const Dashboard({super.key});
+  const Dashboard({this.onGym, super.key});
+  final VoidCallback? onGym;
   @override Widget build(BuildContext c,WidgetRef ref){
     final s=ref.watch(storeProvider),now=DateTime.now(),week=buckets('Week'),month=buckets('Month');
     final transactions=recent(s).where((r)=>r['demo']!=1).toList();
@@ -24,6 +25,7 @@ class Dashboard extends ConsumerWidget{
         const SizedBox(height:3),Text('${weekdays[now.weekday-1]}, ${now.day} ${months[now.month-1]}',style:Theme.of(c).textTheme.bodyMedium?.copyWith(color:Theme.of(c).colorScheme.onSurfaceVariant)),
       ])),
       overview(c,s,monthly,excludeDemo:true),
+      if (_homeGym(c,s,now,onGym) case final gym?) gym,
       panel(c,[
         heading('Weekly cash flow',action:link('Analytics',()=>open(c,const Analytics()))),
         note('Income and expenses for this week'),
@@ -51,6 +53,37 @@ class Dashboard extends ConsumerWidget{
       ]),
     ]);
   }
+}
+
+Widget? _homeGym(BuildContext c, Store store, DateTime now, VoidCallback? onGym) {
+  final schedule = store.rows('workout_schedule');
+  final sessions = store.rows('workout_sessions');
+  final active = sessions.where((row) => row['ended'] == null).lastOrNull;
+  if (active == null && schedule.isEmpty && store.rows('workout_templates').isEmpty) return null;
+  final assignment = schedule.where((row) => row['weekday'] == now.weekday).firstOrNull;
+  final routine = store.rows('workout_templates')
+      .where((row) => row['id'] == assignment?['template']).firstOrNull;
+  final completed = sessions.where((row) => row['ended'] != null && row['day'] == dayKey(now)).toList();
+  return panel(c, [
+    heading('Gym', action: onGym == null ? null : link('Open Gym', onGym)),
+    Text(active?['name'] as String? ?? routine?['name'] as String? ??
+      (assignment?['rest'] == 1 ? 'Rest day' : 'No workout assigned')),
+    if (completed.isNotEmpty)
+      Text('${completed.length} workout${completed.length == 1 ? '' : 's'} completed today'),
+    if (active != null || routine != null)
+      FilledButton.icon(
+        onPressed: () => guard(c, () async {
+          if (onGym != null) onGym();
+          if (active != null) {
+            await open<void>(c, WorkoutSessionPage(active['id']));
+          } else if (routine != null) {
+            await startWorkout(c, store, routine);
+          }
+        }),
+        icon: const Icon(Icons.play_arrow),
+        label: Text(active == null ? 'Start workout' : 'Resume workout'),
+      ),
+  ]);
 }
 
 Widget _dashboardHabit(BuildContext c,Store s,RowData habit){

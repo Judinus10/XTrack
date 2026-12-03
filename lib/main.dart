@@ -17,6 +17,8 @@ part 'features/editor.dart';
 part 'features/life.dart';
 part 'features/personal.dart';
 part 'features/workouts.dart';
+part 'features/workout_session.dart';
+part 'features/workout_progress.dart';
 part 'features/exercise_library.dart';
 part 'features/dashboard.dart';
 part 'features/trackers.dart';
@@ -230,7 +232,7 @@ class _ShellState extends State<Shell> {
           child: IndexedStack(index: index, children: [
         const Finance(),
         Planner(selected, (d) => setState(() => selected = d)),
-        const Dashboard(),
+        Dashboard(onGym: () => setState(() => index = 3)),
         const GymDashboard(),
         const MoreHub()
       ])),

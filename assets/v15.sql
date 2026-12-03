@@ -1,0 +1,13 @@
+ALTER TABLE workout_sessions ADD COLUMN paused_at INTEGER;
+ALTER TABLE workout_sessions ADD COLUMN paused_set INTEGER;
+ALTER TABLE workout_sessions ADD COLUMN paused_ms INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workout_sessions ADD COLUMN rest_started INTEGER;
+ALTER TABLE workout_sessions ADD COLUMN rest_set INTEGER;
+ALTER TABLE workout_sessions ADD COLUMN rest_remaining INTEGER;
+ALTER TABLE workout_sessions ADD COLUMN description TEXT NOT NULL DEFAULT '';
+ALTER TABLE workout_sessions ADD COLUMN planned_minutes INTEGER;
+ALTER TABLE workout_session_exercises ADD COLUMN snapshot TEXT NOT NULL DEFAULT '';
+ALTER TABLE workout_session_exercises ADD COLUMN skipped INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE workout_sets ADD COLUMN details TEXT NOT NULL DEFAULT '{}';
+CREATE INDEX IF NOT EXISTS workout_sessions_history ON workout_sessions(ended,started);
+CREATE INDEX IF NOT EXISTS workout_session_exercises_history ON workout_session_exercises(exercise,session);

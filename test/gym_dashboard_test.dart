@@ -209,6 +209,166 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('saved sets drive volume, date filters and exercise records',
+      (tester) async {
+    final now = DateTime.now();
+    final started = now.millisecondsSinceEpoch - 60000;
+    final store = Store()
+      ..data = {
+        for (final table in tables) table: [],
+        'exercise_catalog': [
+          {'id': 1, 'name': 'Recorded press', 'unit': 'lb', 'archived': 0}
+        ],
+        'workout_sessions': [
+          {
+            'id': 1,
+            'name': 'Recorded routine',
+            'day': dayKey(now),
+            'started': started,
+            'ended': started + 60000
+          }
+        ],
+        'workout_session_exercises': [
+          {
+            'id': 1,
+            'session': 1,
+            'exercise': 1,
+            'position': 0,
+            'snapshot': jsonEncode({
+              'name': 'Recorded press',
+              'tracking_type': 'weight',
+              'unit': 'kg',
+              'muscle_group': 'Chest',
+              'target_regions': '{"Chest":["Upper chest","Middle chest"]}',
+            })
+          }
+        ],
+        'workout_sets': [
+          {
+            'id': 1,
+            'session': 1,
+            'exercise': 1,
+            'set_no': 1,
+            'reps': 10,
+            'load': 1000,
+            'elapsed_seconds': 20,
+            'completed_at': started + 20000
+          },
+          {
+            'id': 2,
+            'session': 1,
+            'exercise': 1,
+            'set_no': 2,
+            'reps': 15,
+            'load': 3000,
+            'elapsed_seconds': 0
+          },
+        ]
+      };
+    await tester.pumpWidget(ProviderScope(
+        overrides: [storeProvider.overrideWith((_) => store)],
+        child: const MaterialApp(
+            home: Scaffold(body: GymProgress(header: SizedBox())))));
+    await tester.pumpAndSettle();
+    expect(find.text('100 kg volume'), findsOneWidget);
+    expect(find.text('1 completed sets · 10 reps'), findsOneWidget);
+    await tester.tap(find.byTooltip('Workout calendar'));
+    await tester.pumpAndSettle();
+    expect(find.text('Workout calendar'), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('This Week'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Last Month').last);
+    await tester.pumpAndSettle();
+    expect(find.text('0 kg volume'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.pumpWidget(ProviderScope(
+        overrides: [storeProvider.overrideWith((_) => store)],
+        child: const MaterialApp(home: ExerciseProgress(1))));
+    await tester.pumpAndSettle();
+    await tester.scrollUntilVisible(find.text('Personal records'), 150,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.text('Personal records'), findsOneWidget);
+    expect(find.text('Highest set volume (kg)'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Gym starts, edits sets, finishes, and opens saved history',
+      (tester) async {
+    final store = Store();
+    await tester.runAsync(() async {
+      sqfliteFfiInit();
+      store.db =
+          await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
+      await Store.migrate(store.db, 0, schemaVersion);
+      final routine = await store.db
+          .insert('workout_templates', {'name': 'Workout flow', 'created': 1});
+      final exercise = await store.db.insert('exercise_catalog', {
+        'name': 'Workflow press',
+        'tracking_type': 'weight',
+        'unit': 'kg',
+      });
+      await store.db.insert('template_exercises', {
+        'template': routine,
+        'exercise': exercise,
+        'target_sets': 2,
+      });
+      await store.db.insert('workout_schedule',
+          {'weekday': DateTime.now().weekday, 'template': routine});
+      await store.refresh();
+    });
+    addTearDown(store.db.close);
+    await pumpGym(tester, store);
+
+    Future<void> tapVisible(Finder finder) async {
+      await tester.ensureVisible(finder);
+      await tester.pumpAndSettle();
+      await tester.tap(finder.hitTestable());
+      await tester.pumpAndSettle();
+    }
+
+    await tapVisible(find.text('Start workout'));
+    expect(find.text('Workflow press'), findsOneWidget);
+    await tapVisible(find.widgetWithText(TextButton, 'Edit set').first);
+    final fields = find.byType(TextFormField);
+    await tester.enterText(fields.first, '15');
+    await tester.enterText(fields.at(1), '20');
+    await tapVisible(find.text('Save set'));
+    await tapVisible(find.text('Start set').first);
+    await tapVisible(find.text('Complete set').first);
+    expect(store.rows('workout_sessions').single['rest_until'], isNotNull);
+    await tester.scrollUntilVisible(find.text('Skip rest'), -150,
+        scrollable: find.byType(Scrollable).first);
+    expect(find.textContaining('Rest ·'), findsOneWidget);
+    await tapVisible(find.text('Skip rest'));
+    await tapVisible(find.widgetWithText(TextButton, 'Edit set').first);
+    await tester.enterText(fields.first, '10');
+    await tester.enterText(fields.at(1), '22.5');
+    await tapVisible(find.text('Save set'));
+    await tapVisible(find.text('Complete set').first);
+    await tapVisible(find.text('Finish workout'));
+    await tapVisible(find.text('Finish and Save'));
+    expect(find.text('Workout completed'), findsOneWidget);
+    expect(find.textContaining('525 kg volume'), findsOneWidget);
+    final saved = store.rows('workout_sets');
+    expect(saved.map((row) => row['load']), unorderedEquals([2000, 2250]));
+    expect(saved.map((row) => row['reps']), unorderedEquals([15, 10]));
+    expect(saved.every((row) => row['completed_at'] != null), isTrue);
+
+    await tester.scrollUntilVisible(find.text('Done'), 150,
+        scrollable: find.byType(Scrollable).first);
+    await tapVisible(find.text('Done'));
+    await tester.scrollUntilVisible(find.text('History'), -150,
+        scrollable: find.byType(Scrollable).first);
+    await tapVisible(find.text('History'));
+    await tapVisible(find.text('Workout flow'));
+    expect(find.text('Workout details'), findsOneWidget);
+    expect(find.textContaining('525 kg volume'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('empty Gym dashboard renders on a compact viewport',
       (tester) async {
     final store = Store()..data = {for (final table in tables) table: []};
@@ -284,6 +444,11 @@ void main() {
     await tester.tap(find.text('Progress'));
     await tester.pumpAndSettle();
     expect(find.text('Exercise progress'), findsOneWidget);
+    await tester.ensureVisible(find.text('Find an exercise'));
+    await tester.tap(find.text('Find an exercise'));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), 'bench');
+    await tester.pumpAndSettle();
     expect(find.text('Bench Press'), findsOneWidget);
     expect(tester.takeException(), isNull);
   });

@@ -287,7 +287,9 @@ bool _imageIsReferenced(Store store, String path) {
       store
           .rows('workout_sessions')
           .any((row) => row['banner_asset'] == path) ||
-      store.rows('exercise_catalog').any((row) => row['image_asset'] == path);
+      store.rows('exercise_catalog').any((row) => row['image_asset'] == path) ||
+      store.rows('workout_session_exercises').any(
+          (row) => workoutMetadata(row['snapshot'])['image_asset'] == path);
 }
 
 Future<void> _deleteImageWhenUnused(Store store, String? path) async {
@@ -767,69 +769,38 @@ class _RoutineDetailsEditorState extends ConsumerState<_RoutineDetailsEditor> {
   }
 }
 
+final _startingWorkouts = <Store>{};
+
 Future<void> startWorkout(BuildContext c, Store s, RowData template) async {
-  final planned = s
-      .rows('template_exercises')
-      .where((r) => r['template'] == template['id'])
-      .toList()
-    ..sort((a, b) => (a['position'] as int).compareTo(b['position'] as int));
-  if (planned.isEmpty) {
-    message(c, 'Add your exercises and set targets before starting.');
+  if (!_startingWorkouts.add(s)) return;
+  try {
+    await _startOrResumeWorkout(c, s, template);
+  } finally {
+    _startingWorkouts.remove(s);
+  }
+}
+
+Future<void> _startOrResumeWorkout(
+    BuildContext c, Store s, RowData template) async {
+  final current = s
+      .rows('workout_sessions')
+      .where((row) => row['ended'] == null)
+      .firstOrNull;
+  if (current != null && current['template'] != template['id']) {
+    final choice = await choose(c, 'Workout already in progress', [
+      'Resume workout',
+      'Review and end workout',
+    ]);
+    if (choice == null || !c.mounted) return;
+    await open<void>(
+        c,
+        WorkoutSessionPage(current['id'],
+            reviewOnOpen: choice == 'Review and end workout'));
     return;
   }
-  final current =
-      s.rows('workout_sessions').where((r) => r['ended'] == null).firstOrNull;
-  if (current != null) {
-    if (c.mounted) await open<void>(c, WorkoutSessionPage(current['id']));
-    return;
-  }
-  final started = DateTime.now().millisecondsSinceEpoch;
-  var sessionId = 0;
-  await s.write((t) async {
-    sessionId = await t.insert('workout_sessions', {
-      'template': template['id'],
-      'name': template['name'],
-      'weekday': (template['weekday'] as int?) ?? DateTime.now().weekday,
-      'day': today,
-      'banner_asset': template['banner_asset'],
-      'started': started,
-      'active_exercise': planned.first['exercise'],
-    });
-    for (final plan in planned) {
-      final exerciseId = plan['exercise'] as int;
-      await t.insert('workout_session_exercises', {
-        'session': sessionId,
-        'exercise': exerciseId,
-        'position': plan['position']
-      });
-      final prior = await t.rawQuery('''SELECT ws.id FROM workout_sessions ws
-        JOIN workout_session_exercises se ON se.session=ws.id
-        WHERE se.exercise=? AND ws.ended IS NOT NULL ORDER BY ws.started DESC LIMIT 1''',
-          [exerciseId]);
-      List<RowData> oldSets = [];
-      if (prior.isNotEmpty) {
-        oldSets = await t.query('workout_sets',
-            where: 'session=? AND exercise=?',
-            whereArgs: [prior.first['id'], exerciseId],
-            orderBy: 'set_no');
-      }
-      final count = plan['target_sets'] as int;
-      for (var i = 0; i < count; i++) {
-        final old = i < oldSets.length ? oldSets[i] : null;
-        await t.insert('workout_sets', {
-          'session': sessionId,
-          'exercise': exerciseId,
-          'set_no': i + 1,
-          'reps': old?['reps'] ?? plan['target_reps'],
-          'load': old?['load'] ?? plan['target_load'],
-          'started_at': i == 0 && exerciseId == planned.first['exercise']
-              ? started
-              : null,
-        });
-      }
-    }
-  });
-  if (c.mounted) await open<void>(c, WorkoutSessionPage(sessionId));
+  final id =
+      current?['id'] as int? ?? await WorkoutRecords(s).start(template['id']);
+  if (c.mounted) await open<void>(c, WorkoutSessionPage(id));
 }
 
 class GymDashboard extends ConsumerStatefulWidget {
@@ -1017,7 +988,8 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
               Text(muscleText.isEmpty ? 'Custom workout routine' : muscleText),
               const SizedBox(height: 10),
               Text(
-                  '${plans.length} exercises · ${workout['estimated_minutes'] as int > 0 ? '${workout['estimated_minutes']} min' : '$setCount sets'}'),
+                  '${plans.length} exercises · $setCount sets'
+                  '${(workout['estimated_minutes'] as int) > 0 ? ' · ${workout['estimated_minutes']} min planned' : ''}'),
               const SizedBox(height: 12),
               SizedBox(
                   width: double.infinity,
@@ -1070,6 +1042,30 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
               ]),
             ]),
         ]),
+        if (active != null && (workout == null || schedule?['rest'] == 1))
+          FilledButton.icon(
+              onPressed: () => open<void>(c, WorkoutSessionPage(active['id'])),
+              icon: const Icon(Icons.play_arrow),
+              label: const Text('Resume workout')),
+        if (s
+                .rows('workout_sessions')
+                .where((row) => row['ended'] != null)
+                .fold<RowData?>(
+                    null,
+                    (latest, row) => latest == null ||
+                            (row['ended'] as int) > (latest['ended'] as int)
+                        ? row
+                        : latest)
+            case final recent?)
+          ListTile(
+              leading: const Icon(Icons.history),
+              title: Text(recent['name']),
+              subtitle: Text(
+                'Recent workout · ${recent['day']} · '
+                '${_durationText(workoutMilliseconds(recent, recent['ended'] as int, active: true) ~/ 1000)} active',
+              ),
+              onTap: () => open<void>(
+                  c, WorkoutSummaryPage(recent['id'], historical: true))),
         ListTile(
           leading: const Icon(Icons.fitness_center),
           title: const Text('Workout routines'),
@@ -1126,12 +1122,6 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
       ]);
     }
 
-    final history = s
-        .rows('workout_sessions')
-        .where((r) => r['ended'] != null)
-        .toList()
-      ..sort((a, b) => (b['ended'] as int).compareTo(a['ended'] as int));
-
     final tabs = Padding(
       padding: const EdgeInsets.only(bottom: 12),
       child: SingleChildScrollView(
@@ -1166,65 +1156,9 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
             tabs,
           ]);
     if (section == 1) return ExerciseLibrary(header: navigation);
-    if (section == 3) {
-      final logged =
-          s.rows('workout_sets').map((set) => set['exercise']).toSet();
-      final exercises = s
-          .rows('exercise_catalog')
-          .where((row) => row['archived'] == 0 || logged.contains(row['id']))
-          .toList();
-      return ListView.builder(
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
-        itemCount: exercises.length + 2,
-        itemBuilder: (c, index) {
-          if (index == 0) return navigation;
-          if (index == 1)
-            return Column(children: [
-              heading('Exercise progress'),
-              if (exercises.isEmpty)
-                note('Progress appears after you complete sets.'),
-            ]);
-          final exercise = exercises[index - 2];
-          return ListTile(
-            leading:
-                const CircleAvatar(child: Icon(Icons.show_chart, size: 18)),
-            title: Text(exercise['name']),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () => open<void>(c, ExerciseProgress(exercise['id'])),
-          );
-        },
-      );
-    }
-    return feed([
-      navigation,
-      if (section == 0) workoutSection(),
-      if (section == 2)
-        panel(c, [
-          heading('Workout history'),
-          if (history.isEmpty) note('Completed workouts will appear here.'),
-          for (final session in history.take(30))
-            Builder(builder: (_) {
-              final sets = s
-                  .rows('workout_sets')
-                  .where((r) => r['session'] == session['id'])
-                  .toList();
-              final elapsed =
-                  (((session['ended'] as int) - (session['started'] as int)) ~/
-                          60000)
-                      .clamp(0, 10080);
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: const CircleAvatar(
-                    backgroundColor: Color(0x2216a34a),
-                    foregroundColor: green,
-                    child: Icon(Icons.check)),
-                title: Text(session['name']),
-                subtitle: Text(
-                    '${session['day']} · ${sets.length} sets · $elapsed min'),
-              );
-            }),
-        ]),
-    ]);
+    if (section == 3) return GymProgress(header: navigation);
+    if (section == 2) return GymHistory(header: navigation);
+    return feed([navigation, workoutSection()]);
   }
 }
 
@@ -1551,837 +1485,4 @@ String _durationText(int seconds) {
   return h > 0
       ? '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}'
       : '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
-}
-
-class WorkoutSessionPage extends ConsumerStatefulWidget {
-  const WorkoutSessionPage(this.sessionId, {super.key});
-  final int sessionId;
-  @override
-  ConsumerState<WorkoutSessionPage> createState() => _WorkoutSessionState();
-}
-
-class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
-  Timer? ticker;
-  final reps = <int, TextEditingController>{};
-  final loads = <int, TextEditingController>{};
-  bool busy = false;
-  bool restCompletionPending = false;
-  @override
-  void initState() {
-    super.initState();
-    ticker = Timer.periodic(const Duration(seconds: 1), (_) {
-      if (!mounted) return;
-      setState(() {});
-      final s = ref.read(storeProvider);
-      final session = s
-          .rows('workout_sessions')
-          .where((r) => r['id'] == widget.sessionId)
-          .firstOrNull;
-      final restUntil = session?['rest_until'] as int?;
-      if (session != null &&
-          restUntil != null &&
-          restUntil <= DateTime.now().millisecondsSinceEpoch &&
-          !restCompletionPending) {
-        unawaited(guard(context, () => _finishRest(s, session)));
-      }
-    });
-  }
-
-  @override
-  void dispose() {
-    ticker?.cancel();
-    for (final c in reps.values) {
-      c.dispose();
-    }
-    for (final c in loads.values) {
-      c.dispose();
-    }
-    super.dispose();
-  }
-
-  void hydrate(Iterable<RowData> rows) {
-    for (final r in rows) {
-      final id = r['id'] as int;
-      reps.putIfAbsent(id, () => TextEditingController(text: '${r['reps']}'));
-      loads.putIfAbsent(
-          id, () => TextEditingController(text: decimal(r['load'])));
-    }
-  }
-
-  Future<bool> _saveInputs(Store s, List<RowData> rows) async {
-    final values = <int, ({int reps, int load})>{};
-    for (final row in rows.where((r) => r['completed_at'] == null)) {
-      final id = row['id'] as int;
-      final rep = int.tryParse(reps[id]?.text ?? '');
-      final load = minor(loads[id]?.text ?? '');
-      if (rep == null || rep < 1 || load == null || load < 0) {
-        message(context,
-            'Enter valid reps and a non-negative weight for every unfinished set.');
-        return false;
-      }
-      values[id] = (reps: rep, load: load);
-    }
-    await s.write((t) async {
-      for (final e in values.entries) {
-        await t.update(
-            'workout_sets', {'reps': e.value.reps, 'load': e.value.load},
-            where: 'id=?', whereArgs: [e.key]);
-      }
-    });
-    return true;
-  }
-
-  Future<void> _finishRest(Store s, RowData session) async {
-    if (restCompletionPending) return;
-    restCompletionPending = true;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final exerciseId = session['active_exercise'] as int?;
-    try {
-      await s.write((t) async {
-        if (exerciseId != null) {
-          final next = await t.query(
-            'workout_sets',
-            where: 'session=? AND exercise=? AND completed_at IS NULL',
-            whereArgs: [widget.sessionId, exerciseId],
-            orderBy: 'set_no',
-            limit: 1,
-          );
-          if (next.isNotEmpty && next.first['started_at'] == null) {
-            await t.update(
-              'workout_sets',
-              {'started_at': now},
-              where: 'id=?',
-              whereArgs: [next.first['id']],
-            );
-          }
-        }
-        await t.update(
-          'workout_sessions',
-          {'rest_until': null},
-          where: 'id=?',
-          whereArgs: [widget.sessionId],
-        );
-      });
-    } finally {
-      restCompletionPending = false;
-    }
-  }
-
-  Future<void> _selectExercise(
-      Store s, RowData session, List<RowData> allSets, int exerciseId) async {
-    if (session['active_exercise'] == exerciseId) return;
-    if (session['rest_until'] != null) {
-      await _finishRest(s, session);
-      if (!mounted) return;
-    }
-    if (!await _saveInputs(s, allSets) || !mounted) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    await s.write((t) async {
-      final activeId = session['active_exercise'] as int?;
-      if (activeId != null) {
-        final running = allSets
-            .where((r) =>
-                r['exercise'] == activeId &&
-                r['completed_at'] == null &&
-                r['started_at'] != null)
-            .firstOrNull;
-        if (running != null) {
-          final seconds = (running['elapsed_seconds'] as int) +
-              ((now - (running['started_at'] as int)) ~/ 1000)
-                  .clamp(0, 86400)
-                  .toInt();
-          await t.update(
-              'workout_sets', {'elapsed_seconds': seconds, 'started_at': null},
-              where: 'id=?', whereArgs: [running['id']]);
-        }
-      }
-      final next = allSets
-          .where(
-              (r) => r['exercise'] == exerciseId && r['completed_at'] == null)
-          .toList()
-        ..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int));
-      if (next.isNotEmpty && next.first['started_at'] == null)
-        await t.update('workout_sets', {'started_at': now},
-            where: 'id=?', whereArgs: [next.first['id']]);
-      await t.update('workout_sessions', {'active_exercise': exerciseId},
-          where: 'id=?', whereArgs: [widget.sessionId]);
-    });
-  }
-
-  Future<void> _completeSet(Store s, RowData session, List<RowData> allSets,
-      List<RowData> exerciseOrder, RowData activeSet) async {
-    if (!await _saveInputs(s, allSets) || !mounted) return;
-    final now = DateTime.now().millisecondsSinceEpoch;
-    final currentId = activeSet['exercise'] as int;
-    final activeStarted = activeSet['started_at'] as int? ?? now;
-    final elapsed = (activeSet['elapsed_seconds'] as int) +
-        ((now - activeStarted) ~/ 1000).clamp(0, 86400).toInt();
-    final currentSets = allSets
-        .where((r) => r['exercise'] == currentId)
-        .toList()
-      ..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int));
-    final nextSet = currentSets
-        .where((r) => r['completed_at'] == null && r['id'] != activeSet['id'])
-        .firstOrNull;
-    RowData? nextExercise;
-    if (nextSet == null) {
-      final currentIndex =
-          exerciseOrder.indexWhere((r) => r['exercise'] == currentId);
-      final after = [
-        ...exerciseOrder.skip(currentIndex + 1),
-        ...exerciseOrder.take(currentIndex + 1)
-      ];
-      for (final item in after) {
-        if (allSets.any((r) =>
-            r['exercise'] == item['exercise'] &&
-            r['completed_at'] == null &&
-            r['id'] != activeSet['id'])) {
-          nextExercise = item;
-          break;
-        }
-      }
-    }
-    await s.write((t) async {
-      await t.update('workout_sets',
-          {'completed_at': now, 'elapsed_seconds': elapsed, 'started_at': null},
-          where: 'id=?', whereArgs: [activeSet['id']]);
-      await t.update(
-        'workout_sessions',
-        {
-          'rest_until': nextSet != null || nextExercise != null
-              ? now + const Duration(seconds: 60).inMilliseconds
-              : null,
-          if (nextExercise != null) 'active_exercise': nextExercise['exercise'],
-        },
-        where: 'id=?',
-        whereArgs: [widget.sessionId],
-      );
-    });
-  }
-
-  Future<void> _changeBanner(Store s, RowData session) async {
-    final oldSessionPath = session['banner_asset'] as String?;
-    await _saveImageForRecord(
-      context,
-      s,
-      table: 'workout_sessions',
-      id: widget.sessionId,
-      column: 'banner_asset',
-      camera: false,
-    );
-    final sessionPath = s
-        .rows('workout_sessions')
-        .where((row) => row['id'] == widget.sessionId)
-        .firstOrNull?['banner_asset'];
-    if (sessionPath == null || sessionPath == oldSessionPath) return;
-    final templateId = session['template'] as int?;
-    if (templateId == null) return;
-    final oldTemplatePath = s
-        .rows('workout_templates')
-        .where((row) => row['id'] == templateId)
-        .firstOrNull?['banner_asset'] as String?;
-    await s.change('workout_templates', templateId, {
-      'banner_asset': sessionPath,
-    });
-    await _deleteImageWhenUnused(s, oldTemplatePath);
-  }
-
-  @override
-  Widget build(BuildContext c) {
-    final s = ref.watch(storeProvider);
-    final session = s
-        .rows('workout_sessions')
-        .where((r) => r['id'] == widget.sessionId)
-        .firstOrNull;
-    if (session == null)
-      return screen('Workout',
-          feed([note('This workout session is no longer available.')]));
-    final finished = session['ended'] != null;
-    final order = s
-        .rows('workout_session_exercises')
-        .where((r) => r['session'] == widget.sessionId)
-        .toList()
-      ..sort((a, b) => (a['position'] as int).compareTo(b['position'] as int));
-    final allSets = s
-        .rows('workout_sets')
-        .where((r) => r['session'] == widget.sessionId)
-        .toList();
-    hydrate(allSets);
-    final activeExercise = session['active_exercise'] as int?;
-    final selectedExercise =
-        order.where((r) => r['exercise'] == activeExercise).firstOrNull ??
-            order.firstOrNull;
-    final exerciseId = selectedExercise?['exercise'] as int?;
-    final selectedIndex =
-        selectedExercise == null ? -1 : order.indexOf(selectedExercise);
-    final exercise = exerciseId == null
-        ? null
-        : s
-            .rows('exercise_catalog')
-            .where((e) => e['id'] == exerciseId)
-            .firstOrNull;
-    final exerciseSets = exerciseId == null
-        ? <RowData>[]
-        : (allSets.where((r) => r['exercise'] == exerciseId).toList()
-          ..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int)));
-    final activeSet =
-        exerciseSets.where((r) => r['completed_at'] == null).firstOrNull;
-    final started = session['started'] as int;
-    final ended = session['ended'] as int?;
-    final elapsed =
-        (((ended ?? DateTime.now().millisecondsSinceEpoch) - started) ~/ 1000)
-            .clamp(0, 7 * 86400)
-            .toInt();
-    final restUntil = session['rest_until'] as int?;
-    final isResting = !finished &&
-        restUntil != null &&
-        restUntil > DateTime.now().millisecondsSinceEpoch;
-    final completedSets =
-        allSets.where((r) => r['completed_at'] != null).length;
-    final totalSets = allSets.length;
-    final completedExercises = order
-        .where((e) => allSets
-            .where((r) => r['exercise'] == e['exercise'])
-            .every((r) => r['completed_at'] != null))
-        .length;
-
-    Future<void> saveProgress() async {
-      if (busy) return;
-      setState(() => busy = true);
-      try {
-        if (await _saveInputs(s, allSets) && c.mounted) {
-          message(c, 'Progress saved. The workout timer is still running.');
-        }
-      } finally {
-        if (mounted) setState(() => busy = false);
-      }
-    }
-
-    Future<void> finishWorkout() async {
-      if (busy) return;
-      setState(() => busy = true);
-      try {
-        if (!await confirm(c, 'Finish this workout?',
-            'The automatic timer will stop and your completed sets and workout duration will be saved.')) {
-          return;
-        }
-        if (!c.mounted || !await _saveInputs(s, allSets)) return;
-        final now = DateTime.now().millisecondsSinceEpoch;
-        final current = allSets
-            .where((r) =>
-                r['exercise'] == session['active_exercise'] &&
-                r['completed_at'] == null &&
-                r['started_at'] != null)
-            .firstOrNull;
-        await s.write((t) async {
-          if (current != null) {
-            final setSeconds = (current['elapsed_seconds'] as int) +
-                ((now - (current['started_at'] as int)) ~/ 1000)
-                    .clamp(0, 86400)
-                    .toInt();
-            await t.update('workout_sets',
-                {'elapsed_seconds': setSeconds, 'started_at': null},
-                where: 'id=?', whereArgs: [current['id']]);
-          }
-          await t.update('workout_sessions', {'ended': now, 'rest_until': null},
-              where: 'id=?', whereArgs: [widget.sessionId]);
-        });
-        if (c.mounted) {
-          await Navigator.pushReplacement<void, void>(
-            c,
-            MaterialPageRoute(
-              builder: (_) => WorkoutSummaryPage(widget.sessionId),
-            ),
-          );
-        }
-      } finally {
-        if (mounted) setState(() => busy = false);
-      }
-    }
-
-    return Scaffold(
-      appBar: AppBar(
-          title: Text(
-              '${session['name']} · ${workoutDayName(session['weekday'])}')),
-      body: SafeArea(
-          child: feed([
-        panel(c, [
-          Stack(alignment: Alignment.bottomRight, children: [
-            workoutBanner(session['banner_asset']),
-            Padding(
-                padding: const EdgeInsets.all(8),
-                child: FilledButton.tonalIcon(
-                    onPressed: finished
-                        ? null
-                        : () => guard(c, () => _changeBanner(s, session)),
-                    icon: const Icon(Icons.upload_file_outlined),
-                    label: const Text('Upload banner')))
-          ]),
-          const SizedBox(height: 12),
-          Row(children: [
-            const Icon(Icons.timer_outlined, color: green),
-            const SizedBox(width: 8),
-            Text(_durationText(elapsed),
-                style: Theme.of(c)
-                    .textTheme
-                    .headlineMedium
-                    ?.copyWith(fontWeight: FontWeight.w800)),
-          ]),
-          const Text('Timer tracks automatically until you finish.'),
-          const SizedBox(height: 10),
-          Text(
-              '$completedExercises of ${order.length} exercises · $completedSets of $totalSets sets'),
-          const SizedBox(height: 6),
-          LinearProgressIndicator(
-              value: totalSets == 0 ? 0 : completedSets / totalSets,
-              color: green,
-              minHeight: 7,
-              borderRadius: BorderRadius.circular(8)),
-        ]),
-        if (exercise != null)
-          panel(c, [
-            if ((exercise['image_asset'] as String? ?? '').isNotEmpty) ...[
-              GestureDetector(
-                onTap: () => open<void>(
-                  c,
-                  WorkoutImageViewer(
-                    exercise['image_asset'],
-                    title: 'Exercise image',
-                  ),
-                ),
-                child: workoutBanner(exercise['image_asset']),
-              ),
-              const SizedBox(height: 8),
-            ],
-            heading(exercise['name'],
-                action: IconButton(
-                    tooltip: 'Exercise progress',
-                    onPressed: () =>
-                        open<void>(c, ExerciseProgress(exercise['id'])),
-                    icon: const Icon(Icons.show_chart))),
-            if (exercise['equipment'].toString().isNotEmpty)
-              note('${exercise['equipment']} · ${exercise['unit']}'),
-            if (isResting)
-              Container(
-                margin: const EdgeInsets.only(bottom: 12),
-                padding: const EdgeInsets.all(12),
-                decoration: BoxDecoration(
-                    color: green.withAlpha(18),
-                    borderRadius: BorderRadius.circular(14)),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      const Icon(Icons.hourglass_bottom, color: green),
-                      const SizedBox(width: 8),
-                      Text(
-                          'Rest · ${((restUntil - DateTime.now().millisecondsSinceEpoch) / 1000).ceil()} sec'),
-                      TextButton(
-                        onPressed: () =>
-                            guard(c, () => _finishRest(s, session)),
-                        child: const Text('Skip'),
-                      ),
-                    ]),
-              ),
-            if (activeSet != null && !finished)
-              Container(
-                  margin: const EdgeInsets.only(bottom: 12),
-                  padding: const EdgeInsets.all(12),
-                  decoration: BoxDecoration(
-                      color: green.withAlpha(18),
-                      borderRadius: BorderRadius.circular(14)),
-                  child: Column(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                        const Icon(Icons.timer, color: green),
-                        const SizedBox(width: 8),
-                        Text(
-                            'Set ${activeSet['set_no']} time · ${_durationText((activeSet['elapsed_seconds'] as int) + (activeSet['started_at'] == null ? 0 : ((DateTime.now().millisecondsSinceEpoch - (activeSet['started_at'] as int)) ~/ 1000)))}',
-                            style: const TextStyle(fontWeight: FontWeight.w700))
-                      ])),
-            for (final set in exerciseSets)
-              _WorkoutSetRow(
-                row: set,
-                repController: reps[set['id']]!,
-                loadController: loads[set['id']]!,
-                unit: exercise['unit'],
-                isActive: set['id'] == activeSet?['id'],
-                readOnly: finished || set['completed_at'] != null,
-                onComplete: set['id'] == activeSet?['id'] &&
-                        !finished &&
-                        !isResting
-                    ? () => guard(
-                        c, () => _completeSet(s, session, allSets, order, set))
-                    : null,
-              ),
-            if (activeSet == null)
-              note(
-                  'All sets for this exercise are complete. Select another exercise below or finish the workout.'),
-          ]),
-        if (exerciseId != null && order.length > 1 && selectedIndex >= 0)
-          panel(c, [
-            OutlinedButton.icon(
-              onPressed: finished || selectedIndex == 0
-                  ? null
-                  : () => guard(
-                        c,
-                        () => _selectExercise(
-                          s,
-                          session,
-                          allSets,
-                          order[selectedIndex - 1]['exercise'],
-                        ),
-                      ),
-              icon: const Icon(Icons.chevron_left),
-              label: const Text('Previous'),
-            ),
-            const SizedBox(height: 8),
-            FilledButton.icon(
-              onPressed: finished || selectedIndex == order.length - 1
-                  ? null
-                  : () => guard(
-                        c,
-                        () => _selectExercise(
-                          s,
-                          session,
-                          allSets,
-                          order[selectedIndex + 1]['exercise'],
-                        ),
-                      ),
-              icon: const Icon(Icons.chevron_right),
-              label: const Text('Next'),
-            ),
-          ]),
-        panel(c, [
-          heading('Exercises · tap to switch'),
-          for (final item in order)
-            Builder(builder: (_) {
-              final ex = s
-                  .rows('exercise_catalog')
-                  .where((r) => r['id'] == item['exercise'])
-                  .firstOrNull;
-              if (ex == null) return const SizedBox.shrink();
-              final sets = allSets
-                  .where((r) => r['exercise'] == item['exercise'])
-                  .toList();
-              final done = sets.where((r) => r['completed_at'] != null).length;
-              final selected = item['exercise'] == exerciseId;
-              return ListTile(
-                contentPadding: EdgeInsets.zero,
-                leading: CircleAvatar(
-                    backgroundColor: selected ? green.withAlpha(22) : null,
-                    foregroundColor: selected ? green : null,
-                    child: Text('${item['position'] + 1}')),
-                title: Text(ex['name'],
-                    style: TextStyle(
-                        fontWeight:
-                            selected ? FontWeight.w700 : FontWeight.normal)),
-                subtitle: Text('$done/${sets.length} sets'),
-                trailing: selected
-                    ? const Icon(Icons.radio_button_checked, color: green)
-                    : const Icon(Icons.chevron_right),
-                onTap: finished || selected
-                    ? null
-                    : () => guard(
-                        c,
-                        () => _selectExercise(
-                            s, session, allSets, item['exercise'])),
-              );
-            }),
-        ]),
-      ])),
-      bottomNavigationBar: finished
-          ? null
-          : SafeArea(
-              top: false,
-              child: Padding(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-                  child: Column(mainAxisSize: MainAxisSize.min, children: [
-                    SizedBox(
-                        width: double.infinity,
-                        child: OutlinedButton(
-                            onPressed:
-                                busy ? null : () => guard(c, saveProgress),
-                            child: const Text('Save progress'))),
-                    const SizedBox(height: 8),
-                    SizedBox(
-                        width: double.infinity,
-                        child: FilledButton.icon(
-                            onPressed:
-                                busy ? null : () => guard(c, finishWorkout),
-                            icon: const Icon(Icons.check),
-                            label: const Text('Finish workout'))),
-                  ]))),
-    );
-  }
-}
-
-class WorkoutSummaryPage extends ConsumerWidget {
-  const WorkoutSummaryPage(this.sessionId, {super.key});
-  final int sessionId;
-
-  @override
-  Widget build(BuildContext c, WidgetRef ref) {
-    final s = ref.watch(storeProvider);
-    final session = s
-        .rows('workout_sessions')
-        .where((r) => r['id'] == sessionId)
-        .firstOrNull;
-    if (session == null) {
-      return screen(
-          'Workout summary', feed([note('Workout summary unavailable.')]));
-    }
-    final sets =
-        s.rows('workout_sets').where((r) => r['session'] == sessionId).toList();
-    final completed = sets.where((r) => r['completed_at'] != null).toList();
-    final elapsed =
-        (((session['ended'] as int) - (session['started'] as int)) ~/ 1000)
-            .clamp(0, 7 * 86400);
-    final order = s
-        .rows('workout_session_exercises')
-        .where((r) => r['session'] == sessionId)
-        .toList();
-    final repetitions =
-        completed.fold<int>(0, (total, set) => total + (set['reps'] as int));
-
-    return screen(
-        'Workout summary',
-        feed([
-          panel(c, [
-            const Icon(Icons.check_circle, color: green, size: 44),
-            const SizedBox(height: 8),
-            Text(session['name'],
-                textAlign: TextAlign.center,
-                style: Theme.of(c).textTheme.headlineSmall?.copyWith(
-                      fontWeight: FontWeight.w800,
-                    )),
-            const SizedBox(height: 4),
-            Text(session['day'], textAlign: TextAlign.center),
-          ]),
-          panel(c, [
-            heading('Session totals'),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.timer_outlined, color: green),
-              title: const Text('Duration'),
-              trailing: Text(_durationText(elapsed)),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.fitness_center, color: green),
-              title: const Text('Exercises'),
-              trailing: Text('${order.length}'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.checklist, color: green),
-              title: const Text('Sets completed'),
-              trailing: Text('${completed.length} / ${sets.length}'),
-            ),
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.repeat, color: green),
-              title: const Text('Repetitions completed'),
-              trailing: Text('$repetitions'),
-            ),
-          ]),
-          FilledButton.icon(
-            onPressed: () => Navigator.pop(c),
-            icon: const Icon(Icons.check),
-            label: const Text('Done'),
-          ),
-        ]));
-  }
-}
-
-class _WorkoutSetRow extends StatelessWidget {
-  const _WorkoutSetRow(
-      {required this.row,
-      required this.repController,
-      required this.loadController,
-      required this.unit,
-      required this.isActive,
-      required this.readOnly,
-      this.onComplete});
-  final RowData row;
-  final TextEditingController repController, loadController;
-  final String unit;
-  final bool isActive, readOnly;
-  final VoidCallback? onComplete;
-  @override
-  Widget build(BuildContext c) {
-    final done = row['completed_at'] != null;
-    final elapsed = _durationText(row['elapsed_seconds'] as int);
-    return Container(
-      margin: const EdgeInsets.only(bottom: 8),
-      padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(
-          color: done ? green.withAlpha(18) : null,
-          borderRadius: BorderRadius.circular(14),
-          border: Border.all(
-              color: isActive ? green : Theme.of(c).dividerColor,
-              width: isActive ? 1.5 : 1)),
-      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        Text('Set ${row['set_no']}',
-            style: const TextStyle(fontWeight: FontWeight.w700)),
-        if (done)
-          Row(children: [
-            const Icon(Icons.check_circle, color: green, size: 18),
-            const SizedBox(width: 4),
-            Text('Done · $elapsed')
-          ])
-        else if (isActive)
-          const Text('Current set',
-              style: TextStyle(color: green, fontWeight: FontWeight.w700))
-        else
-          const Text('Up next'),
-        const SizedBox(height: 6),
-        TextField(
-            controller: repController,
-            readOnly: readOnly,
-            keyboardType: TextInputType.number,
-            decoration:
-                const InputDecoration(labelText: 'Reps', isDense: true)),
-        const SizedBox(height: 8),
-        TextField(
-            controller: loadController,
-            readOnly: readOnly || unit == 'bodyweight',
-            keyboardType: const TextInputType.numberWithOptions(decimal: true),
-            decoration: InputDecoration(
-                labelText: unit == 'bodyweight' ? 'Load' : 'Weight ($unit)',
-                isDense: true)),
-        if (onComplete != null)
-          Align(
-            alignment: Alignment.centerRight,
-            child: IconButton.filled(
-                onPressed: onComplete,
-                tooltip: 'Complete set',
-                icon: const Icon(Icons.check)),
-          ),
-      ]),
-    );
-  }
-}
-
-class ExerciseProgress extends ConsumerWidget {
-  const ExerciseProgress(this.exerciseId, {super.key});
-  final int exerciseId;
-  @override
-  Widget build(BuildContext c, WidgetRef ref) {
-    final s = ref.watch(storeProvider);
-    final exercise = s
-        .rows('exercise_catalog')
-        .where((r) => r['id'] == exerciseId)
-        .firstOrNull;
-    if (exercise == null)
-      return screen('Exercise progress', feed([note('Exercise not found.')]));
-    final sessions = s
-        .rows('workout_sessions')
-        .where((session) =>
-            session['ended'] != null &&
-            s.rows('workout_session_exercises').any((e) =>
-                e['session'] == session['id'] && e['exercise'] == exerciseId))
-        .toList()
-      ..sort((a, b) => (a['started'] as int).compareTo(b['started'] as int));
-    final points = <FlSpot>[];
-    for (var i = 0; i < sessions.length; i++) {
-      final sets = s
-          .rows('workout_sets')
-          .where((r) =>
-              r['session'] == sessions[i]['id'] && r['exercise'] == exerciseId)
-          .toList();
-      if (sets.isNotEmpty)
-        points.add(FlSpot(
-            i.toDouble(),
-            sets.map((r) => r['load'] as int).reduce((a, b) => a > b ? a : b) /
-                100));
-    }
-    return screen(
-        '${exercise['name']} progress',
-        feed([
-          panel(c, [
-            if ((exercise['image_asset'] as String? ?? '').isNotEmpty) ...[
-              GestureDetector(
-                onTap: () => open<void>(
-                    c,
-                    WorkoutImageViewer(
-                      exercise['image_asset'],
-                      title: 'Exercise image',
-                    )),
-                child: workoutBanner(exercise['image_asset']),
-              ),
-              const SizedBox(height: 8),
-            ],
-            heading(
-              'Weight over completed sessions',
-              action: PopupMenuButton<String>(
-                tooltip: 'Exercise image',
-                onSelected: (value) => guard(c, () async {
-                  if (value == 'gallery' || value == 'camera') {
-                    await _saveImageForRecord(
-                      c,
-                      s,
-                      table: 'exercise_catalog',
-                      id: exerciseId,
-                      column: 'image_asset',
-                      camera: value == 'camera',
-                    );
-                  } else if (value == 'remove') {
-                    await _removeImageFromRecord(
-                      s,
-                      table: 'exercise_catalog',
-                      id: exerciseId,
-                      column: 'image_asset',
-                    );
-                  }
-                }),
-                itemBuilder: (_) => [
-                  const PopupMenuItem(
-                      value: 'gallery', child: Text('Choose image')),
-                  const PopupMenuItem(
-                      value: 'camera', child: Text('Take photo')),
-                  if ((exercise['image_asset'] as String? ?? '').isNotEmpty)
-                    const PopupMenuItem(
-                        value: 'remove', child: Text('Remove image')),
-                ],
-              ),
-            ),
-            if (points.isEmpty)
-              note('Complete a workout with this exercise to start the chart.'),
-            if (points.isNotEmpty)
-              SizedBox(
-                  height: 210,
-                  child: LineChart(LineChartData(
-                      minX: 0,
-                      maxX: (points.length - 1).clamp(1, 1 << 20).toDouble(),
-                      titlesData: const FlTitlesData(show: false),
-                      gridData: const FlGridData(show: false),
-                      borderData: FlBorderData(show: false),
-                      lineBarsData: [
-                        LineChartBarData(
-                            spots: points,
-                            color: green,
-                            barWidth: 3,
-                            dotData: const FlDotData(show: true))
-                      ])))
-          ]),
-          panel(c, [
-            heading('Recent workouts'),
-            for (final session in sessions.reversed.take(12))
-              Builder(builder: (_) {
-                final sets = s
-                    .rows('workout_sets')
-                    .where((r) =>
-                        r['session'] == session['id'] &&
-                        r['exercise'] == exerciseId)
-                    .toList();
-                return ListTile(
-                    contentPadding: EdgeInsets.zero,
-                    title: Text(session['day']),
-                    subtitle: Text('${sets.length} sets'),
-                    trailing: Text(
-                        '${decimal(sets.map((r) => r['load'] as int).fold<int>(0, (a, b) => a > b ? a : b))} ${exercise['unit']}'));
-              })
-          ]),
-        ]));
-  }
 }
