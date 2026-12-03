@@ -47,7 +47,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 11;
+const schemaVersion = 12;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -96,13 +96,195 @@ class Store extends ChangeNotifier {
   }
 
   static Future<void> migrate(Database db, int from, int to) async {
+    if (from > 0) {
+      await _assertQuickIntegrity(db);
+      await _assertForeignKeys(db);
+    }
+    await _ensureBaseTables(db, to);
     for (var v = from + 1; v <= to; v++) {
-      if (v == 10 && from < 8) await _ensureWorkoutWeekdayColumn(db);
-      await _applyAsset(db, v);
+      if (v == 10) {
+        await _migrateWorkoutTables(db);
+      } else {
+        await _applyAsset(db, v);
+      }
     }
     if (from < 8 && to >= 8) await _migrateWorkoutSchedule(db);
     if (to >= schemaVersion) await _repairSchema(db);
   }
+
+  static const _requiredColumns = <String, List<String>>{
+    'categories': ['id', 'name', 'kind'],
+    'accounts': [
+      'id',
+      'name',
+      'type',
+      'opening',
+      'icon',
+      'color',
+      'archived',
+      'demo',
+      'maturity',
+      'maturityMinute',
+      'expected',
+      'started',
+      'bank'
+    ],
+    'transactions': [
+      'id',
+      'kind',
+      'amount',
+      'account',
+      'destination',
+      'category',
+      'day',
+      'minute',
+      'description',
+      'demo'
+    ],
+    'habits': [
+      'id',
+      'name',
+      'icon',
+      'color',
+      'days',
+      'start',
+      'archived',
+      'demo'
+    ],
+    'habit_schedules': ['id', 'habit', 'day', 'days'],
+    'habit_logs': ['id', 'habit', 'day'],
+    'projects': ['id', 'name', 'day', 'notes'],
+    'tasks': [
+      'id',
+      'name',
+      'description',
+      'category',
+      'priority',
+      'day',
+      'completed',
+      'demo',
+      'startMinute',
+      'endMinute',
+      'stage',
+      'project'
+    ],
+    'goals': [
+      'id',
+      'name',
+      'category',
+      'target',
+      'current',
+      'unit',
+      'day',
+      'icon',
+      'color',
+      'demo',
+      'baseline'
+    ],
+    'reminders': ['id', 'habit', 'task', 'minute'],
+    'custom_reminders': ['id', 'name', 'day', 'minute', 'intervalDays', 'days'],
+    'measurements': ['id', 'day', 'weight'],
+    'snoozes': ['id', 'fire', 'title', 'body', 'owner', 'ownerId'],
+    'personal_logs': ['id', 'kind', 'day', 'name', 'quantity', 'notes'],
+    'budgets': ['id', 'month', 'category', 'amount'],
+    'focus_sessions': ['id', 'name', 'started', 'ended'],
+    'valuations': ['id', 'name', 'kind', 'day', 'cost', 'value'],
+    'loans': ['id', 'name', 'kind', 'account', 'principal', 'day', 'due'],
+    'repayments': ['id', 'loan', 'account', 'day', 'principal', 'interest'],
+    'recurring': [
+      'id',
+      'name',
+      'kind',
+      'amount',
+      'account',
+      'category',
+      'next',
+      'frequency',
+      'anchor',
+      'intervalDays',
+      'paused',
+      'subscription'
+    ],
+    'occurrences': ['id', 'rule', 'day'],
+    'deleted_records': ['id', 'source', 'title', 'removed', 'payload'],
+    'subtasks': ['id', 'task', 'name', 'done'],
+    'milestones': ['id', 'goal', 'name', 'done'],
+    'settings': ['key', 'value'],
+    'exercise_catalog': [
+      'id',
+      'name',
+      'equipment',
+      'unit',
+      'guide_asset',
+      'archived',
+      'muscle_group'
+    ],
+    'workout_templates': [
+      'id',
+      'name',
+      'weekday',
+      'banner_asset',
+      'created',
+      'description',
+      'muscle_groups',
+      'estimated_minutes'
+    ],
+    'template_exercises': [
+      'id',
+      'template',
+      'exercise',
+      'position',
+      'target_sets',
+      'target_reps',
+      'target_load'
+    ],
+    'workout_sessions': [
+      'id',
+      'template',
+      'name',
+      'weekday',
+      'day',
+      'banner_asset',
+      'started',
+      'ended',
+      'active_exercise',
+      'notes',
+      'rest_until'
+    ],
+    'workout_session_exercises': ['id', 'session', 'exercise', 'position'],
+    'workout_sets': [
+      'id',
+      'session',
+      'exercise',
+      'set_no',
+      'reps',
+      'load',
+      'elapsed_seconds',
+      'started_at',
+      'completed_at',
+      'effort'
+    ],
+    'body_measurements': [
+      'id',
+      'day',
+      'chest',
+      'waist',
+      'left_arm',
+      'right_arm',
+      'shoulder',
+      'thigh'
+    ],
+    'workout_schedule': ['weekday', 'template', 'rest']
+  };
+
+  static const _workoutTables = [
+    'workout_templates',
+    'template_exercises',
+    'workout_sessions',
+    'workout_session_exercises',
+    'workout_sets',
+    'workout_schedule'
+  ];
 
   static Future<void> _migrateWorkoutSchedule(DatabaseExecutor db) async {
     final templateTable = await db.rawQuery(
@@ -122,18 +304,26 @@ class Store extends ChangeNotifier {
     ''');
   }
 
+  static Future<void> _assertQuickIntegrity(DatabaseExecutor db) async {
+    final result = await db.rawQuery('PRAGMA quick_check');
+    final messages = result.map((row) => row.values.join(': ')).toList();
+    if (messages.length != 1 || messages.single != 'ok') {
+      throw StateError('PRAGMA quick_check: ${messages.join('; ')}');
+    }
+  }
+
+  static Future<void> _assertForeignKeys(DatabaseExecutor db) async {
+    final violations = await db.rawQuery('PRAGMA foreign_key_check');
+    if (violations.isNotEmpty) {
+      throw StateError(
+          'PRAGMA foreign_key_check found ${violations.length} violation(s): $violations');
+    }
+  }
+
   Future<void> _verifyDatabaseIntegrity() async {
     try {
-      final result = await db.rawQuery('PRAGMA quick_check');
-      final messages = result.map((row) => row.values.join(': ')).toList();
-      if (messages.length != 1 || messages.single != 'ok') {
-        throw StateError('PRAGMA quick_check: ${messages.join('; ')}');
-      }
-      final foreignKeys = await db.rawQuery('PRAGMA foreign_key_check');
-      if (foreignKeys.isNotEmpty) {
-        throw StateError(
-            'PRAGMA foreign_key_check found ${foreignKeys.length} violation(s): $foreignKeys');
-      }
+      await _assertQuickIntegrity(db);
+      await _assertForeignKeys(db);
       integrityError = null;
     } catch (error, stackTrace) {
       integrityError = error.toString();
@@ -164,68 +354,573 @@ class Store extends ChangeNotifier {
             .map((row) => row['name'] as String)
             .toSet();
     if (!tables.every(existingTables.contains)) return true;
+    final views = (await db
+            .rawQuery("SELECT name FROM sqlite_master WHERE type='view'"))
+        .map((row) => row['name'] as String)
+        .toSet();
+    if (!views.contains('ledger_entries')) return true;
 
-    const requiredColumns = <String, List<String>>{
-      'transactions': ['minute'],
-      'accounts': ['maturity', 'maturityMinute', 'expected', 'started', 'bank'],
-      'goals': ['baseline'],
-      'custom_reminders': ['days'],
-      'tasks': ['startMinute', 'endMinute', 'stage', 'project'],
-      'workout_templates': [
-        'weekday',
-        'description',
-        'muscle_groups',
-        'estimated_minutes'
-      ],
-      'exercise_catalog': ['muscle_group'],
-      'workout_sessions': ['rest_until'],
-    };
-    for (final entry in requiredColumns.entries) {
-      final columns = (await db.rawQuery('PRAGMA table_info(${entry.key})'))
-          .map((row) => row['name'])
-          .toSet();
-      if (!entry.value.every(columns.contains)) return true;
+    final requirements = [
+      for (final entry in _requiredColumns.entries)
+        for (final column in entry.value) (entry.key, column)
+    ];
+    final sqliteVersion =
+        (await db.rawQuery('SELECT sqlite_version() AS version'))
+            .single['version'] as String;
+    final versionParts = sqliteVersion.split('.').map(int.parse).toList();
+    final supportsTableValuedPragmas = versionParts[0] > 3 ||
+        (versionParts[0] == 3 && versionParts[1] >= 16);
+    if (supportsTableValuedPragmas) {
+      final values = List.filled(requirements.length, '(?,?)').join(',');
+      final arguments = [
+        for (final requirement in requirements)
+          ...[requirement.$1, requirement.$2]
+      ];
+      final missingColumns = await db.rawQuery('''
+        WITH required(table_name,column_name) AS (VALUES $values)
+        SELECT required.table_name,required.column_name
+        FROM required
+        LEFT JOIN pragma_table_info(required.table_name) AS actual
+          ON lower(actual.name)=lower(required.column_name)
+        WHERE actual.name IS NULL
+      ''', arguments);
+      if (missingColumns.isNotEmpty) return true;
+    } else {
+      for (final entry in _requiredColumns.entries) {
+        final columns = (await db
+                .rawQuery('PRAGMA table_info(${_quoted(entry.key)})'))
+            .map((row) => (row['name'] as String).toLowerCase())
+            .toSet();
+        if (!entry.value
+            .every((column) => columns.contains(column.toLowerCase()))) {
+          return true;
+        }
+      }
     }
-    return false;
+    return _workoutSchemaNeedsRepair(db);
   }
 
   static Future<void> _repairSchema(DatabaseExecutor db) async {
+    await _assertQuickIntegrity(db);
+    await _assertForeignKeys(db);
+    final scheduleExisted = await _tableExists(db, 'workout_schedule');
+    final scheduleBackupExists =
+        await _tableExists(db, 'xtrack_workout_schedule_backup') ||
+            await _tableExists(db, 'xtrack_workout_schedule_backup',
+                temporary: true);
+    await _ensureBaseTables(db, schemaVersion);
     for (var v = 1; v < schemaVersion; v++) {
       if (v == 10) continue;
       await _applyAsset(db, v, repairOnly: true);
     }
     await _applyAsset(db, schemaVersion);
-    await _ensureWorkoutWeekdayColumn(db);
+    if (await _workoutSchemaNeedsRepair(db)) {
+      await _migrateWorkoutTables(db);
+    }
+    if (!scheduleExisted && !scheduleBackupExists) {
+      await _migrateWorkoutSchedule(db);
+    }
+    for (final entry in _requiredColumns.entries) {
+      final columns = (await db.rawQuery('PRAGMA table_info(${entry.key})'))
+          .map((row) => (row['name'] as String).toLowerCase())
+          .toSet();
+      final missing = entry.value
+          .where((column) => !columns.contains(column.toLowerCase()))
+          .toList();
+      if (missing.isNotEmpty) {
+        throw StateError(
+            'Database schema repair could not add ${entry.key}: ${missing.join(', ')}');
+      }
+    }
+    await _assertQuickIntegrity(db);
+    await _assertForeignKeys(db);
   }
 
-  static Future<bool> _ensureWorkoutWeekdayColumn(DatabaseExecutor db) async {
-    final tables = await db.rawQuery(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workout_templates'");
-    if (tables.isEmpty) return false;
-    final columns = await db.rawQuery('PRAGMA table_info(workout_templates)');
-    if (columns.any((row) => row['name'] == 'weekday')) return true;
-    await db
-        .execute('ALTER TABLE workout_templates ADD COLUMN weekday INTEGER');
+  static Future<bool> _tableExists(DatabaseExecutor db, String table,
+      {bool temporary = false}) async {
+    final catalog = temporary ? 'sqlite_temp_master' : 'sqlite_master';
+    final result = await db.rawQuery(
+        "SELECT 1 FROM $catalog WHERE type='table' AND name=?", [table]);
+    return result.isNotEmpty;
+  }
+
+  static String _quoted(String identifier) =>
+      '"${identifier.replaceAll('"', '""')}"';
+
+  static Future<void> _ensureBaseTables(
+      DatabaseExecutor db, int throughVersion) async {
+    for (var version = 1; version <= throughVersion; version++) {
+      if (version == 10) continue;
+      final sql = await rootBundle.loadString('assets/v$version.sql');
+      for (var statement in sql
+          .split(';')
+          .map((part) => part.trim())
+          .where((part) => part.isNotEmpty)) {
+        final match = RegExp(
+                r'^CREATE TABLE(?: IF NOT EXISTS)?\s+["`\[]?([A-Za-z_]\w*)',
+                caseSensitive: false)
+            .firstMatch(statement);
+        if (match == null) continue;
+        final table = match.group(1)!;
+        if (await _tableExists(db, table)) continue;
+        if (!RegExp(r'^CREATE TABLE IF NOT EXISTS\b', caseSensitive: false)
+            .hasMatch(statement)) {
+          statement = statement.replaceFirst(
+              RegExp(r'^CREATE TABLE ', caseSensitive: false),
+              'CREATE TABLE IF NOT EXISTS ');
+        }
+        await db.execute(statement);
+      }
+    }
+  }
+
+  static Future<bool> _workoutSchemaNeedsRepair(DatabaseExecutor db) async {
+    final backups = [
+      for (final table in _workoutTables) 'xtrack_${table}_backup'
+    ];
+    final placeholders = List.filled(backups.length, '?').join(',');
+    for (final catalog in ['sqlite_master', 'sqlite_temp_master']) {
+      final result = await db.rawQuery(
+          "SELECT name FROM $catalog WHERE type='table' AND name IN ($placeholders)",
+          backups);
+      if (result.isNotEmpty) return true;
+    }
+    final templateColumns =
+        await db.rawQuery('PRAGMA table_info("workout_templates")');
+    final weekday =
+        templateColumns.where((row) => row['name'] == 'weekday').firstOrNull;
+    if (weekday == null || weekday['notnull'] == 1) return true;
+    final indices = await db.rawQuery('PRAGMA index_list("workout_templates")');
+    for (final index in indices.where((row) => row['unique'] == 1)) {
+      final name = index['name'] as String;
+      final details = await db.rawQuery('PRAGMA index_info(${_quoted(name)})');
+      if (details.any((row) => row['name'] == 'weekday')) return true;
+    }
     return false;
+  }
+
+  static Future<void> _migrateWorkoutTables(DatabaseExecutor db) async {
+    final rowsByTable = <String, List<Map<String, Object?>>>{};
+    for (final table in _workoutTables) {
+      final records = <String, Map<String, Object?>>{};
+      final sources = [
+        (table, false),
+        ('xtrack_${table}_backup', false),
+        ('xtrack_${table}_backup', true),
+      ];
+      for (final source in sources) {
+        final (sourceName, temporary) = source;
+        if (temporary && !await _tableExists(db, sourceName, temporary: true)) {
+          continue;
+        }
+        if (!temporary && !await _tableExists(db, sourceName)) continue;
+        final qualified =
+            temporary ? 'temp.${_quoted(sourceName)}' : _quoted(sourceName);
+        final sourceRows = await db
+            .rawQuery('SELECT rowid AS "__xtrack_rowid", * FROM $qualified');
+        for (final sourceRow in sourceRows) {
+          final normalized = _normalizeWorkoutRow(table, sourceRow);
+          normalized['__present'] = _workoutPresentFields(table, sourceRow);
+          final key = _workoutRecordKey(table, normalized);
+          final existing = records[key];
+          if (existing == null) {
+            records[key] = normalized;
+          } else {
+            final existingPresent = existing['__present'] as Set<String>;
+            final incomingPresent =
+                normalized.remove('__present') as Set<String>;
+            for (final entry in normalized.entries) {
+              final current = existing[entry.key];
+              final incoming = entry.value;
+              if ((!existingPresent.contains(entry.key) &&
+                      incomingPresent.contains(entry.key)) ||
+                  current == null ||
+                  (current is String &&
+                      current.isEmpty &&
+                      incoming is String &&
+                      incoming.isNotEmpty)) {
+                existing[entry.key] = incoming;
+              }
+            }
+            existingPresent.addAll(incomingPresent);
+          }
+        }
+      }
+      rowsByTable[table] = records.values.toList();
+    }
+
+    const dropOrder = [
+      'workout_sets',
+      'workout_session_exercises',
+      'workout_sessions',
+      'template_exercises',
+      'workout_schedule',
+      'workout_templates'
+    ];
+    for (final table in dropOrder) {
+      await db.execute('DROP TABLE IF EXISTS ${_quoted(table)}');
+      final backup = 'xtrack_${table}_backup';
+      await db.execute('DROP TABLE IF EXISTS ${_quoted(backup)}');
+      await db.execute('DROP TABLE IF EXISTS temp.${_quoted(backup)}');
+    }
+
+    await db.execute('''
+      CREATE TABLE workout_templates(
+        id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL,
+        weekday INTEGER,
+        banner_asset TEXT NOT NULL DEFAULT '',
+        created INTEGER NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        muscle_groups TEXT NOT NULL DEFAULT '',
+        estimated_minutes INTEGER NOT NULL DEFAULT 0
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE template_exercises(
+        id INTEGER PRIMARY KEY,
+        template INTEGER NOT NULL REFERENCES workout_templates(id) ON DELETE CASCADE,
+        exercise INTEGER NOT NULL REFERENCES exercise_catalog(id),
+        position INTEGER NOT NULL DEFAULT 0,
+        target_sets INTEGER NOT NULL DEFAULT 3 CHECK(target_sets BETWEEN 1 AND 20),
+        target_reps INTEGER NOT NULL DEFAULT 10 CHECK(target_reps BETWEEN 1 AND 100),
+        target_load INTEGER NOT NULL DEFAULT 0 CHECK(target_load>=0),
+        UNIQUE(template,exercise)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE workout_sessions(
+        id INTEGER PRIMARY KEY,
+        template INTEGER REFERENCES workout_templates(id) ON DELETE SET NULL,
+        name TEXT NOT NULL,
+        weekday INTEGER,
+        day TEXT NOT NULL,
+        banner_asset TEXT NOT NULL DEFAULT '',
+        started INTEGER NOT NULL,
+        ended INTEGER,
+        active_exercise INTEGER,
+        notes TEXT NOT NULL DEFAULT '',
+        rest_until INTEGER
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE workout_session_exercises(
+        id INTEGER PRIMARY KEY,
+        session INTEGER NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
+        exercise INTEGER NOT NULL REFERENCES exercise_catalog(id),
+        position INTEGER NOT NULL DEFAULT 0,
+        UNIQUE(session,exercise)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE workout_sets(
+        id INTEGER PRIMARY KEY,
+        session INTEGER NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
+        exercise INTEGER NOT NULL REFERENCES exercise_catalog(id),
+        set_no INTEGER NOT NULL,
+        reps INTEGER NOT NULL CHECK(reps>0),
+        load INTEGER NOT NULL DEFAULT 0 CHECK(load>=0),
+        elapsed_seconds INTEGER NOT NULL DEFAULT 0 CHECK(elapsed_seconds>=0),
+        started_at INTEGER,
+        completed_at INTEGER,
+        effort REAL,
+        UNIQUE(session,exercise,set_no)
+      )
+    ''');
+    await db.execute('''
+      CREATE TABLE workout_schedule(
+        weekday INTEGER NOT NULL CHECK(weekday BETWEEN 1 AND 7),
+        template INTEGER REFERENCES workout_templates(id) ON DELETE SET NULL,
+        rest INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(weekday)
+      )
+    ''');
+
+    for (final table in _workoutTables) {
+      for (final row in rowsByTable[table]!) {
+        final values = Map<String, Object?>.from(row)..remove('__present');
+        await db.insert(table, values);
+      }
+    }
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS workout_sessions_day ON workout_sessions(day,started)');
+    await db.execute(
+        'CREATE INDEX IF NOT EXISTS workout_sets_exercise ON workout_sets(exercise,session)');
+  }
+
+  static Map<String, Object?> _normalizeWorkoutRow(
+      String table, Map<String, Object?> source) {
+    Object? value(List<String> aliases) {
+      for (final alias in aliases) {
+        if (source.containsKey(alias) && source[alias] != null) {
+          return source[alias];
+        }
+      }
+      return null;
+    }
+
+    int? integer(List<String> aliases) {
+      final result = value(aliases);
+      if (result is int) return result;
+      if (result is num) return result.toInt();
+      return result is String ? int.tryParse(result) : null;
+    }
+
+    String text(List<String> aliases, [String fallback = '']) =>
+        value(aliases)?.toString() ?? fallback;
+
+    final id = integer(['id']) ?? integer(['__xtrack_rowid']);
+    if (table != 'workout_schedule' && id == null) {
+      throw StateError('Cannot preserve a $table record without an identifier');
+    }
+    switch (table) {
+      case 'workout_templates':
+        return {
+          'id': id,
+          'name': text(['name', 'title']),
+          'weekday': integer(['weekday', 'day_of_week']),
+          'banner_asset': text([
+            'banner_asset',
+            'banner_image',
+            'image_asset',
+            'image_path',
+            'hero_image',
+            'image'
+          ]),
+          'created': integer(['created', 'created_at', 'timestamp']) ?? 0,
+          'description': text(['description']),
+          'muscle_groups': text(['muscle_groups']),
+          'estimated_minutes':
+              integer(['estimated_minutes', 'duration_minutes']) ?? 0,
+        };
+      case 'template_exercises':
+        final template = integer(['template', 'template_id']);
+        final exercise = integer(['exercise', 'exercise_id']);
+        if (template == null || exercise == null) {
+          throw StateError(
+              'Cannot preserve a template_exercises record without template and exercise IDs');
+        }
+        return {
+          'id': id,
+          'template': template,
+          'exercise': exercise,
+          'position': integer(['position', 'order_index']) ?? 0,
+          'target_sets': integer(['target_sets', 'sets']) ?? 3,
+          'target_reps': integer(['target_reps', 'reps']) ?? 10,
+          'target_load': integer(['target_load', 'load']) ?? 0,
+        };
+      case 'workout_sessions':
+        final day = value(['day', 'date'])?.toString();
+        if (day == null) {
+          throw StateError(
+              'Cannot preserve a workout_sessions record without its day');
+        }
+        return {
+          'id': id,
+          'template': integer(['template', 'template_id']),
+          'name': text(['name', 'title']),
+          'weekday': integer(['weekday']) ?? _weekdayFromDate(day),
+          'day': day,
+          'banner_asset': text([
+            'banner_asset',
+            'banner_image',
+            'image_asset',
+            'image_path',
+            'hero_image',
+            'image'
+          ]),
+          'started': integer(['started', 'started_at']) ?? 0,
+          'ended': integer(['ended', 'ended_at']),
+          'active_exercise': integer(['active_exercise']),
+          'notes': text(['notes']),
+          'rest_until': integer(['rest_until']),
+        };
+      case 'workout_session_exercises':
+        final session = integer(['session', 'session_id']);
+        final exercise = integer(['exercise', 'exercise_id']);
+        if (session == null || exercise == null) {
+          throw StateError(
+              'Cannot preserve a workout_session_exercises record without session and exercise IDs');
+        }
+        return {
+          'id': id,
+          'session': session,
+          'exercise': exercise,
+          'position': integer(['position', 'order_index']) ?? 0,
+        };
+      case 'workout_sets':
+        final session = integer(['session', 'session_id']);
+        final exercise = integer(['exercise', 'exercise_id']);
+        final reps = integer(['reps']);
+        if (session == null || exercise == null || reps == null || reps < 1) {
+          throw StateError(
+              'Cannot preserve a workout_sets record with invalid session, exercise, or reps');
+        }
+        final effort = value(['effort']);
+        return {
+          'id': id,
+          'session': session,
+          'exercise': exercise,
+          'set_no': integer(['set_no', 'set_number']) ?? 1,
+          'reps': reps,
+          'load': integer(['load', 'weight']) ?? 0,
+          'elapsed_seconds': integer(['elapsed_seconds']) ?? 0,
+          'started_at': integer(['started_at']),
+          'completed_at': integer(['completed_at']),
+          'effort': effort is num
+              ? effort.toDouble()
+              : (effort is String ? double.tryParse(effort) : null),
+        };
+      case 'workout_schedule':
+        final weekday = integer(['weekday', 'day_of_week']);
+        if (weekday == null || weekday < 1 || weekday > 7) {
+          throw StateError(
+              'Cannot preserve a workout_schedule record without a valid weekday');
+        }
+        return {
+          'weekday': weekday,
+          'template': integer(['template', 'template_id']),
+          'rest': integer(['rest', 'is_rest']) ?? 0,
+        };
+      default:
+        throw StateError('Unsupported workout migration table: $table');
+    }
+  }
+
+  static int? _weekdayFromDate(String day) {
+    if (!RegExp(r'^\d{4}-\d{2}-\d{2}').hasMatch(day)) return null;
+    return DateTime.tryParse(day)?.weekday;
+  }
+
+  static Set<String> _workoutPresentFields(
+      String table, Map<String, Object?> source) {
+    bool has(List<String> aliases) =>
+        aliases.any((alias) => source.containsKey(alias));
+    switch (table) {
+      case 'workout_templates':
+        return {
+          if (has(['id', '__xtrack_rowid'])) 'id',
+          if (has(['name', 'title'])) 'name',
+          if (has(['weekday', 'day_of_week'])) 'weekday',
+          if (has([
+            'banner_asset',
+            'banner_image',
+            'image_asset',
+            'image_path',
+            'hero_image',
+            'image'
+          ]))
+            'banner_asset',
+          if (has(['created', 'created_at', 'timestamp'])) 'created',
+          if (has(['description'])) 'description',
+          if (has(['muscle_groups'])) 'muscle_groups',
+          if (has(['estimated_minutes', 'duration_minutes']))
+            'estimated_minutes',
+        };
+      case 'template_exercises':
+        return {
+          if (has(['id', '__xtrack_rowid'])) 'id',
+          if (has(['template', 'template_id'])) 'template',
+          if (has(['exercise', 'exercise_id'])) 'exercise',
+          if (has(['position', 'order_index'])) 'position',
+          if (has(['target_sets', 'sets'])) 'target_sets',
+          if (has(['target_reps', 'reps'])) 'target_reps',
+          if (has(['target_load', 'load'])) 'target_load',
+        };
+      case 'workout_sessions':
+        return {
+          if (has(['id', '__xtrack_rowid'])) 'id',
+          if (has(['template', 'template_id'])) 'template',
+          if (has(['name', 'title'])) 'name',
+          if (has(['weekday'])) 'weekday',
+          if (has(['day', 'date'])) 'day',
+          if (has([
+            'banner_asset',
+            'banner_image',
+            'image_asset',
+            'image_path',
+            'hero_image',
+            'image'
+          ]))
+            'banner_asset',
+          if (has(['started', 'started_at'])) 'started',
+          if (has(['ended', 'ended_at'])) 'ended',
+          if (has(['active_exercise'])) 'active_exercise',
+          if (has(['notes'])) 'notes',
+          if (has(['rest_until'])) 'rest_until',
+        };
+      case 'workout_session_exercises':
+        return {
+          if (has(['id', '__xtrack_rowid'])) 'id',
+          if (has(['session', 'session_id'])) 'session',
+          if (has(['exercise', 'exercise_id'])) 'exercise',
+          if (has(['position', 'order_index'])) 'position',
+        };
+      case 'workout_sets':
+        return {
+          if (has(['id', '__xtrack_rowid'])) 'id',
+          if (has(['session', 'session_id'])) 'session',
+          if (has(['exercise', 'exercise_id'])) 'exercise',
+          if (has(['set_no', 'set_number'])) 'set_no',
+          if (has(['reps'])) 'reps',
+          if (has(['load', 'weight'])) 'load',
+          if (has(['elapsed_seconds'])) 'elapsed_seconds',
+          if (has(['started_at'])) 'started_at',
+          if (has(['completed_at'])) 'completed_at',
+          if (has(['effort'])) 'effort',
+        };
+      case 'workout_schedule':
+        return {
+          if (has(['weekday', 'day_of_week'])) 'weekday',
+          if (has(['template', 'template_id'])) 'template',
+          if (has(['rest', 'is_rest'])) 'rest',
+        };
+      default:
+        return {};
+    }
+  }
+
+  static String _workoutRecordKey(String table, Map<String, Object?> row) {
+    if (table == 'workout_schedule') {
+      return row['weekday'].toString();
+    }
+    if (table == 'template_exercises') {
+      return '${row['template']}:${row['exercise']}';
+    }
+    if (table == 'workout_session_exercises') {
+      return '${row['session']}:${row['exercise']}';
+    }
+    if (table == 'workout_sets') {
+      return '${row['session']}:${row['exercise']}:${row['set_no']}';
+    }
+    return row['id'].toString();
   }
 
   static Future<void> _applyAsset(DatabaseExecutor db, int version,
       {bool repairOnly = false}) async {
+    if (version == 10) return;
     final sql = await rootBundle.loadString('assets/v$version.sql');
     for (var stmt
         in sql.split(';').map((s) => s.trim()).where((s) => s.isNotEmpty)) {
       final upper = stmt.toUpperCase();
-      if (repairOnly &&
-          (upper.startsWith('INSERT ') ||
-              upper.startsWith('INSERT OR ') ||
-              upper.startsWith('DELETE ') ||
-              upper.startsWith('DROP VIEW ') ||
-              upper.startsWith('CREATE VIEW '))) continue;
+      if (repairOnly) {
+        final replayableInsert = (version == 3 &&
+                upper.startsWith('INSERT OR IGNORE INTO HABIT_SCHEDULES')) ||
+            (version == 9 &&
+                upper.startsWith('INSERT OR IGNORE INTO EXERCISE_CATALOG'));
+        if ((upper.startsWith('INSERT ') ||
+                upper.startsWith('INSERT OR ') ||
+                upper.startsWith('DELETE ')) &&
+            !replayableInsert) {
+          continue;
+        }
+      }
       final alter =
           RegExp(r'^ALTER TABLE (\w+) ADD COLUMN (\w+)\b', caseSensitive: false)
               .firstMatch(stmt);
       if (alter != null) {
         final table = alter.group(1)!, column = alter.group(2)!;
+        if (!await _tableExists(db, table)) continue;
         final columns = await db.rawQuery('PRAGMA table_info($table)');
         if (columns.any((row) =>
             (row['name'] as String).toLowerCase() == column.toLowerCase()))
@@ -485,7 +1180,7 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11].contains(backup['version']))
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12].contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
         if (backup['version'] == 3 && records is Map) {

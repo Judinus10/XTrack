@@ -191,6 +191,310 @@ void main() {
     }
   });
 
+  test(
+      'production upgrade from the shipped version 6 schema preserves all workout data',
+      () async {
+    final directory =
+        await Directory.systemTemp.createTemp('xtrack-v6-migration-');
+    final path = '${directory.path}${Platform.pathSeparator}upgrade.db';
+    try {
+      final oldDb = await factory.openDatabase(path);
+      await Store.migrate(oldDb, 0, 5);
+      await oldDb.execute('''
+        ALTER TABLE personal_logs ADD COLUMN minute INTEGER;
+        ALTER TABLE personal_logs ADD COLUMN logged_at INTEGER;
+        ALTER TABLE measurements ADD COLUMN measured_at INTEGER;
+      ''');
+      await oldDb.execute('''
+        CREATE TABLE exercise_catalog(
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL UNIQUE,
+          equipment TEXT NOT NULL DEFAULT '',
+          unit TEXT NOT NULL DEFAULT 'kg',
+          archived INTEGER NOT NULL DEFAULT 0
+        )
+      ''');
+      await oldDb.execute('''
+        CREATE TABLE workout_templates(
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          created INTEGER NOT NULL
+        )
+      ''');
+      await oldDb.execute('''
+        CREATE TABLE template_exercises(
+          id INTEGER PRIMARY KEY,
+          template INTEGER NOT NULL REFERENCES workout_templates(id) ON DELETE CASCADE,
+          exercise INTEGER NOT NULL REFERENCES exercise_catalog(id),
+          position INTEGER NOT NULL DEFAULT 0,
+          target_sets INTEGER NOT NULL DEFAULT 3,
+          target_reps INTEGER NOT NULL DEFAULT 10,
+          UNIQUE(template,exercise)
+        )
+      ''');
+      await oldDb.execute('''
+        CREATE TABLE workout_sessions(
+          id INTEGER PRIMARY KEY,
+          template INTEGER REFERENCES workout_templates(id) ON DELETE SET NULL,
+          name TEXT NOT NULL,
+          day TEXT NOT NULL,
+          started INTEGER NOT NULL,
+          ended INTEGER,
+          notes TEXT NOT NULL DEFAULT ''
+        )
+      ''');
+      await oldDb.execute('''
+        CREATE TABLE workout_session_exercises(
+          id INTEGER PRIMARY KEY,
+          session INTEGER NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
+          exercise INTEGER NOT NULL REFERENCES exercise_catalog(id),
+          position INTEGER NOT NULL DEFAULT 0,
+          UNIQUE(session,exercise)
+        )
+      ''');
+      await oldDb.execute('''
+        CREATE TABLE workout_sets(
+          id INTEGER PRIMARY KEY,
+          session INTEGER NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
+          exercise INTEGER NOT NULL REFERENCES exercise_catalog(id),
+          set_no INTEGER NOT NULL,
+          reps INTEGER NOT NULL CHECK(reps>0),
+          load INTEGER NOT NULL DEFAULT 0 CHECK(load>=0),
+          effort REAL,
+          UNIQUE(session,exercise,set_no)
+        )
+      ''');
+      await oldDb.insert('accounts', {
+        'name': 'Preserved account',
+        'type': 'Cash',
+        'opening': 12345,
+        'icon': 'Wallet',
+        'color': 'Green',
+      });
+      await oldDb.insert('exercise_catalog', {
+        'id': 5,
+        'name': 'Legacy custom exercise',
+        'equipment': 'Dumbbell',
+      });
+      await oldDb.insert('workout_templates', {
+        'id': 42,
+        'name': 'Unscheduled legacy routine',
+        'created': 123,
+      });
+      await oldDb.insert('template_exercises', {
+        'id': 9,
+        'template': 42,
+        'exercise': 5,
+        'position': 2,
+        'target_sets': 4,
+        'target_reps': 8,
+      });
+      await oldDb.insert('workout_sessions', {
+        'id': 21,
+        'template': 42,
+        'name': 'Historical workout',
+        'day': '2026-01-05',
+        'started': 1000,
+        'ended': 2000,
+        'notes': 'Keep this note',
+      });
+      await oldDb.insert('workout_session_exercises', {
+        'id': 31,
+        'session': 21,
+        'exercise': 5,
+        'position': 2,
+      });
+      await oldDb.insert('workout_sets', {
+        'id': 41,
+        'session': 21,
+        'exercise': 5,
+        'set_no': 1,
+        'reps': 8,
+        'load': 1200,
+        'effort': 8.5,
+      });
+      await oldDb.insert('personal_logs', {
+        'kind': 'water',
+        'day': '2026-01-05',
+        'name': 'Water',
+        'quantity': 1,
+        'minute': 44,
+        'logged_at': 9876,
+      });
+      await oldDb.insert('measurements', {
+        'day': '2026-01-05',
+        'weight': 70000,
+        'measured_at': 9877,
+      });
+      await oldDb.execute('PRAGMA user_version=6');
+      await oldDb.close();
+
+      final upgraded = await factory.openDatabase(
+        path,
+        options: OpenDatabaseOptions(
+          version: schemaVersion,
+          onUpgrade: Store.migrate,
+          onOpen: Store.repair,
+        ),
+      );
+      try {
+        expect((await upgraded.rawQuery('PRAGMA user_version')).single.values,
+            [schemaVersion]);
+        expect(
+          (await upgraded.query('accounts',
+                  where: 'name=?', whereArgs: ['Preserved account']))
+              .single['opening'],
+          12345,
+        );
+        final routine = (await upgraded.query('workout_templates')).single;
+        expect(routine['id'], 42);
+        expect(routine['weekday'], isNull);
+        expect(routine['banner_asset'], '');
+        expect(routine['description'], '');
+        expect(routine['muscle_groups'], '');
+        expect(routine['estimated_minutes'], 0);
+        expect(await upgraded.query('workout_schedule'), isEmpty);
+        final plan = (await upgraded.query('template_exercises')).single;
+        expect(plan['position'], 2);
+        expect(plan['target_sets'], 4);
+        expect(plan['target_reps'], 8);
+        expect(plan['target_load'], 0);
+        expect((await upgraded.query('workout_sessions')).single['weekday'], 1);
+        expect((await upgraded.query('workout_sessions')).single['notes'],
+            'Keep this note');
+        expect((await upgraded.query('workout_session_exercises')).single['id'],
+            31);
+        expect((await upgraded.query('workout_sets')).single['effort'], 8.5);
+        expect((await upgraded.query('workout_sets')).single['load'], 1200);
+        expect(
+            (await upgraded.query('personal_logs')).single['logged_at'], 9876);
+        expect(
+            (await upgraded.query('measurements')).single['measured_at'], 9877);
+        expect(await upgraded.query('body_measurements'), isEmpty);
+        expect(await upgraded.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+        expect((await upgraded.rawQuery('PRAGMA quick_check')).single.values,
+            ['ok']);
+      } finally {
+        await upgraded.close();
+      }
+    } finally {
+      await directory.delete(recursive: true);
+    }
+  });
+
+  test('repair merges interrupted persistent backups and can be repeated',
+      () async {
+    final db = await factory.openDatabase(
+      inMemoryDatabasePath,
+      options: OpenDatabaseOptions(
+        version: schemaVersion,
+        onCreate: (database, version) => Store.migrate(database, 0, version),
+        onUpgrade: Store.migrate,
+        onOpen: Store.repair,
+      ),
+    );
+    try {
+      await db.insert('workout_templates', {
+        'id': 1,
+        'name': 'Primary routine',
+        'created': 100,
+      });
+      await db.execute('''
+        CREATE TABLE xtrack_workout_templates_backup(
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          created INTEGER NOT NULL,
+          image_path TEXT,
+          description TEXT,
+          muscle_groups TEXT,
+          estimated_minutes INTEGER
+        )
+      ''');
+      await db.insert('xtrack_workout_templates_backup', {
+        'id': 1,
+        'name': 'Primary routine',
+        'created': 100,
+        'image_path': 'local/merged-banner.webp',
+      });
+      await db.insert('xtrack_workout_templates_backup', {
+        'id': 2,
+        'name': 'Interrupted routine',
+        'created': 200,
+        'image_path': 'local/banner.webp',
+        'description': 'Preserve backup row',
+        'muscle_groups': 'Back',
+        'estimated_minutes': 45,
+      });
+      await db.execute('''
+        CREATE TEMP TABLE xtrack_workout_templates_backup(
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          created INTEGER NOT NULL,
+          image_path TEXT
+        )
+      ''');
+      await db.execute('''
+        INSERT INTO temp.xtrack_workout_templates_backup
+        (id,name,created,image_path)
+        VALUES(3,'Temporary backup routine',300,'local/temp-banner.webp')
+      ''');
+      await db.insert('workout_schedule', {
+        'weekday': 2,
+        'template': 1,
+        'rest': 0,
+      });
+
+      await Store.repair(db);
+      await Store.repair(db);
+
+      expect(await db.query('workout_templates', orderBy: 'id'), [
+        {
+          'id': 1,
+          'name': 'Primary routine',
+          'weekday': null,
+          'banner_asset': 'local/merged-banner.webp',
+          'created': 100,
+          'description': '',
+          'muscle_groups': '',
+          'estimated_minutes': 0,
+        },
+        {
+          'id': 2,
+          'name': 'Interrupted routine',
+          'weekday': null,
+          'banner_asset': 'local/banner.webp',
+          'created': 200,
+          'description': 'Preserve backup row',
+          'muscle_groups': 'Back',
+          'estimated_minutes': 45,
+        },
+        {
+          'id': 3,
+          'name': 'Temporary backup routine',
+          'weekday': null,
+          'banner_asset': 'local/temp-banner.webp',
+          'created': 300,
+          'description': '',
+          'muscle_groups': '',
+          'estimated_minutes': 0,
+        },
+      ]);
+      expect((await db.query('workout_schedule')).single['template'], 1);
+      expect(
+        await db.rawQuery(
+            "SELECT name FROM sqlite_master WHERE name='xtrack_workout_templates_backup'"),
+        isEmpty,
+      );
+      expect(
+        await db.rawQuery(
+            "SELECT name FROM sqlite_temp_master WHERE name='xtrack_workout_templates_backup'"),
+        isEmpty,
+      );
+    } finally {
+      await db.close();
+    }
+  });
+
   test('upgrade from a workout schema without weekday preserves routines',
       () async {
     final db = await factory.openDatabase(inMemoryDatabasePath);
