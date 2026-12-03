@@ -21,9 +21,9 @@ class _EditorState extends ConsumerState<Editor>{
     final s=ref.read(storeProvider);
     v={ 'day':widget.initialDay??today,'type':widget.initialAccountType??'Cash','start':today,'days':127,'priority':'Medium','icon':'Leaf','color':'Green',
       'category':kind=='Goal'?'Personal':kind=='Task'?'Personal':null,'project':widget.initialProject,...?widget.row};
-    for(final key in ['name','description','opening','unit','current','target','expected','bank','notes','taskCategory']){
+    for(final key in ['name','description','opening','unit','current','target','expected','bank','notes','creditLimit','statementDay','taskCategory']){
       final raw=key=='taskCategory'?v['category']:v[key];
-      final initial=['opening','current','target','expected'].contains(key)?
+      final initial=['opening','current','target','expected','creditLimit'].contains(key)?
         raw!=null?decimal(raw as int):['opening','current'].contains(key)?'0':'':raw?.toString()??'';
       fields[key]=TextEditingController(text:initial);
     }
@@ -40,11 +40,17 @@ class _EditorState extends ConsumerState<Editor>{
       keyboardType:numeric?TextInputType.numberWithOptions(decimal:true,signed:negative):TextInputType.text,
       decoration:InputDecoration(labelText:title,counterText:''),
       validator:(raw){final text=raw?.trim()??'';if(required&&text.isEmpty)return 'Enter $title';
-        if(numeric){final n=minor(text);if(n==null)return 'Use up to 12 digits and two decimal places';
+        if(numeric&&(required||text.isNotEmpty)){final n=minor(text);if(n==null)return 'Use up to 12 digits and two decimal places';
           if(!negative && (n<0 || (key=='target'&&n==0)))return 'Enter a valid positive value';}return null;});
   }
   Widget pick(String key,String title,List<String> values)=>DropdownButtonFormField<String>(
-    value:v[key],isExpanded:true,decoration:InputDecoration(labelText:title),items:[for(final x in values) DropdownMenuItem(value:x,child:Text(x))],onChanged:(x)=>setState(()=>v[key]=x));
+    value:v[key],isExpanded:true,decoration:InputDecoration(labelText:title),items:[for(final x in values) DropdownMenuItem(value:x,child:Text(x))],onChanged:(x){
+      if(kind=='Account'&&key=='type'&&x=='Fixed deposit'&&widget.row==null){
+        _editDeposit(context,ref.read(storeProvider));
+      }else{
+        setState(()=>v[key]=x);
+      }
+    });
   Future<void> date() async {
     final d=await showDatePicker(context:context,initialDate:DateTime.parse(v['day']),firstDate:DateTime(1900),lastDate:DateTime(2200));
     if(d!=null&&mounted)setState(()=>v['day']=dayKey(d));
@@ -59,7 +65,13 @@ class _EditorState extends ConsumerState<Editor>{
       final look={'icon':v['icon'],'color':v['color']};
       final RowData record;
       if(kind=='Account'){
-        record={'name':f('name'),'type':v['type'],'bank':f('bank'),'expected':minor(f('expected')),'started':v['started']??today,'maturityMinute':v['maturityMinute']??540,'maturity':v['type']=='Fixed deposit'?(v['maturity']??today):null,'opening':minor(f('opening')),'notes':f('notes'),'currency':v['currency'],'available':v['available'],'created':v['created']??(widget.row==null?today:null),...look};
+        final statement=f('statementDay').isEmpty?null:int.tryParse(f('statementDay'));
+        if(v['type']=='Credit card'&&f('statementDay').isNotEmpty&&
+            (statement==null||statement<1||statement>31)) throw StateError('Statement day must be 1 through 31');
+        record={'name':f('name'),'type':v['type'],'bank':f('bank'),'expected':minor(f('expected')),'started':v['started']??today,'maturityMinute':v['maturityMinute']??540,'maturity':v['type']=='Fixed deposit'?(v['maturity']??today):null,'opening':minor(f('opening')),'notes':f('notes'),'currency':v['currency'],'available':v['available'],
+          'creditLimit':v['type']=='Credit card'?minor(f('creditLimit')):null,
+          'statementDay':v['type']=='Credit card'?statement:null,
+          'cardDue':v['type']=='Credit card'?v['cardDue']:null,'created':v['created']??(widget.row==null?today:null),...look};
       }else if(kind=='Habit'){
         record={'name':f('name'),'start':v['start'],'days':v['days'],...look};
       }else if(kind=='Task'){
@@ -103,6 +115,18 @@ class _EditorState extends ConsumerState<Editor>{
               DropdownMenuItem(value:currency,child:Text(currency))],
           onChanged:(currency)=>setState(()=>v['currency']=currency)),
         field('notes','Notes (optional)',required:false),
+        if(v['type']=='Credit card')...[
+          field('creditLimit','Credit limit (optional)',required:false,numeric:true),
+          field('statementDay','Statement day of month (optional)',required:false,numeric:true),
+          ListTile(title:const Text('Payment due date'),subtitle:Text(v['cardDue']??'Choose date'),
+            trailing:v['cardDue']==null?null:IconButton(tooltip:'Clear due date',icon:const Icon(Icons.clear),
+              onPressed:()=>setState(()=>v['cardDue']=null)),
+            onTap:()async{
+              final d=await showDatePicker(context:c,initialDate:DateTime.tryParse(v['cardDue']??'')??DateTime.now(),
+                firstDate:DateTime(1900),lastDate:DateTime(2200));
+              if(mounted&&d!=null)setState(()=>v['cardDue']=dayKey(d));
+            }),
+        ],
         if(!['Credit card','Fixed deposit'].contains(v['type'])) SwitchListTile(
           contentPadding:EdgeInsets.zero,
           title:const Text('Include in available balance'),

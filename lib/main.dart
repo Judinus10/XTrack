@@ -15,6 +15,8 @@ import 'core/vault.dart';
 part 'ui/shared.dart';
 part 'features/editor.dart';
 part 'features/finance.dart';
+part 'features/finance_planning.dart';
+part 'features/finance_assets.dart';
 part 'features/life.dart';
 part 'features/personal.dart';
 part 'features/body_measurements.dart';

@@ -4,7 +4,17 @@ const colors={'Green':green,'Blue':Color(0xff327ac2),'Amber':Color(0xffb47e13),'
 const weekdays=['Mon','Tue','Wed','Thu','Fri','Sat','Sun'];
 const months=['Jan','Feb','Mar','Apr','May','Jun','Jul','Aug','Sep','Oct','Nov','Dec'];
 Future<T?> open<T>(BuildContext c,Widget page)=>Navigator.push<T>(c,MaterialPageRoute(builder:(_)=>page));
-void edit(BuildContext c,String kind,[RowData? row])=>open(c, financeKinds.contains(kind) ? _FinanceEditor(row == null ? kind : financeKind(row), row: row) : Editor(kind:kind,row:row));
+void edit(BuildContext c, String kind, [RowData? row]) {
+  if (kind == 'Goal' && row?['savingsAccount'] != null) {
+    open(c, _SavingsGoalDetail(row?['id']));
+  } else if (kind == 'Account' && row?['type'] == 'Fixed deposit') {
+    _editDeposit(c, storeOf(c), row);
+  } else {
+    open(c, financeKinds.contains(kind)
+      ? _FinanceEditor(row == null ? kind : financeKind(row), row: row)
+      : Editor(kind: kind, row: row));
+  }
+}
 void message(BuildContext c,Object text){if(c.mounted) ScaffoldMessenger.of(c)..hideCurrentSnackBar()..showSnackBar(SnackBar(content:Text(text.toString())));}
 Future<void> guard(BuildContext c,Future<void> Function() action) async {try{await action();}catch(e){if(c.mounted)message(c,e);}}
 Future<bool> confirm(BuildContext c,String title,String body) async =>await showDialog<bool>(context:c,builder:(ctx)=>AlertDialog(title:Text(title),content:Text(body),actions:[

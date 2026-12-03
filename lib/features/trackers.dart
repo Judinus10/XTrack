@@ -68,12 +68,17 @@ Widget goalTile(BuildContext c,Store s,RowData g){
     meter(progress),Text(hidden?'Balances hidden':'${decimal(g['current'])} / ${decimal(g['target'])} ${g['unit']} · ${decimal(remaining)} remaining')])));
 }
 class GoalPage extends ConsumerWidget{
-  const GoalPage({super.key});
+  const GoalPage({super.key, this.financeOnly = false});
+  final bool financeOnly;
   @override Widget build(BuildContext c,WidgetRef ref){
     final s=ref.watch(storeProvider);
-    return Scaffold(appBar:AppBar(title:const Text('Goals'),actions:[IconButton(tooltip:'New goal',onPressed:()=>edit(c,'Goal'),icon:const Icon(Icons.add))]),
-      body:SafeArea(child:feed([if(s.rows('goals').isEmpty)panel(c,[note('Set a target to track your progress.'),link('Create goal',()=>edit(c,'Goal'))]),
-        for(final g in s.rows('goals'))panel(c,[goalTile(c,s,g),Align(alignment:Alignment.centerRight,child:link('Update progress',()async {
+    final goals=s.rows('goals').where((g)=>!financeOnly||g['category']=='Financial').toList();
+    return Scaffold(appBar:AppBar(title:Text(financeOnly?'Savings goals':'Goals'),actions:[IconButton(tooltip:'New goal',
+      onPressed:()=>financeOnly?_openSavingsGoal(c,s):edit(c,'Goal'),icon:const Icon(Icons.add))]),
+      body:SafeArea(child:feed([link('New savings goal',()=>_openSavingsGoal(c,s)),if(financeOnly) link('Savings accounts',()=>open(c,const AccountsPage(savingsOnly:true))),if(goals.isEmpty)panel(c,[note('Set a target to track your progress.'),link('Create goal',()=>financeOnly?_openSavingsGoal(c,s):edit(c,'Goal'))]),
+        for(final g in goals)panel(c,[goalTile(c,s,g),
+        if(g['category']=='Financial'&&g['savingsAccount']==null) link('Link savings account',()=>_openSavingsGoal(c,s,g)),
+        if(g['savingsAccount']==null) Align(alignment:Alignment.centerRight,child:link('Update progress',()async {
           final value=await prompt(c,'Current progress (${g['unit']})',initial:decimal(g['current']));if(value==null||!c.mounted)return;
           final n=minor(value);if(n==null||n<0){message(c,'Enter a non-negative number with up to two decimals');return;}
           await guard(c,()=>s.change('goals',g['id'],{'current':n}));

@@ -11,6 +11,7 @@ import 'alarms.dart';
 import 'body_measurements.dart';
 part 'demo.dart';
 part 'finance.dart';
+part 'finance_planning.dart';
 part 'measurement_records.dart';
 part 'exercise_seed.dart';
 part 'workout_records.dart';
@@ -31,12 +32,15 @@ const tables = [
   'projects',
   'tasks',
   'goals',
+  'savings_contributions',
+  'deposit_events',
   'reminders',
   'custom_reminders',
   'measurements',
   'snoozes',
   'personal_logs',
   'budgets',
+  'finance_plans',
   'focus_sessions',
   'valuations',
   'loans',
@@ -57,7 +61,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 19;
+const schemaVersion = 20;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -144,7 +148,16 @@ class Store extends ChangeNotifier {
       'currency',
       'notes',
       'created',
-      'available'
+      'available',
+      'fundingAccount',
+      'fdRate',
+      'fdMethod',
+      'fdFrequency',
+      'fdStatus',
+      'fdReminders',
+      'creditLimit',
+      'statementDay',
+      'cardDue'
     ],
     'transactions': [
       'id',
@@ -211,18 +224,98 @@ class Store extends ChangeNotifier {
       'icon',
       'color',
       'demo',
-      'baseline'
+      'baseline',
+      'savingsAccount',
+      'goalNotes',
+      'emergency',
+      'essential',
+      'targetMonths',
+      'savingsReminder'
     ],
     'reminders': ['id', 'habit', 'task', 'minute'],
     'custom_reminders': ['id', 'name', 'day', 'minute', 'intervalDays', 'days'],
     'measurements': ['id', 'day', 'weight'],
     'snoozes': ['id', 'fire', 'title', 'body', 'owner', 'ownerId'],
     'personal_logs': ['id', 'kind', 'day', 'name', 'quantity', 'notes'],
-    'budgets': ['id', 'month', 'category', 'amount'],
+    'budgets': [
+      'id',
+      'month',
+      'category',
+      'amount',
+      'title',
+      'period',
+      'startDay',
+      'endDay',
+      'categoryId',
+      'subcategory',
+      'archived',
+      'rollover',
+      'thresholds',
+      'currency'
+    ],
+    'finance_plans': [
+      'id',
+      'month',
+      'currency',
+      'income',
+      'expenses',
+      'savings'
+    ],
+    'savings_contributions': [
+      'id',
+      'goal',
+      'amount',
+      'day',
+      'notes',
+      'transactionId',
+      'requestId'
+    ],
+    'deposit_events': [
+      'id',
+      'account',
+      'kind',
+      'day',
+      'principal',
+      'interest',
+      'tax',
+      'fee',
+      'maturity',
+      'movement',
+      'income',
+      'charge',
+      'requestId'
+    ],
     'focus_sessions': ['id', 'name', 'started', 'ended'],
     'valuations': ['id', 'name', 'kind', 'day', 'cost', 'value'],
-    'loans': ['id', 'name', 'kind', 'account', 'principal', 'day', 'due'],
-    'repayments': ['id', 'loan', 'account', 'day', 'principal', 'interest'],
+    'loans': [
+      'id',
+      'name',
+      'kind',
+      'account',
+      'principal',
+      'day',
+      'due',
+      'existing',
+      'rate',
+      'schedule',
+      'installment',
+      'notes',
+      'closed',
+      'reminderDays',
+      'requestId'
+    ],
+    'repayments': [
+      'id',
+      'loan',
+      'account',
+      'day',
+      'principal',
+      'interest',
+      'fee',
+      'interestTransaction',
+      'feeTransaction',
+      'requestId'
+    ],
     'recurring': [
       'id',
       'name',
@@ -235,9 +328,13 @@ class Store extends ChangeNotifier {
       'anchor',
       'intervalDays',
       'paused',
-      'subscription'
+      'subscription',
+      'notes',
+      'reminderDays',
+      'reminderMinute',
+      'cancelled'
     ],
-    'occurrences': ['id', 'rule', 'day'],
+    'occurrences': ['id', 'rule', 'day', 'status', 'transactionId'],
     'deleted_records': ['id', 'source', 'title', 'removed', 'payload'],
     'subtasks': ['id', 'task', 'name', 'done'],
     'milestones': ['id', 'goal', 'name', 'done'],
@@ -440,7 +537,8 @@ class Store extends ChangeNotifier {
     final ledgerSql = (await db.rawQuery(
             "SELECT sql FROM sqlite_master WHERE name='ledger_entries'"))
         .single['sql'];
-    if (ledgerSql is! String || !ledgerSql.contains('-amount-fee')) return true;
+    if (ledgerSql is! String || !ledgerSql.contains('WHERE existing=0'))
+      return true;
 
     final requirements = [
       for (final entry in _requiredColumns.entries)
@@ -507,12 +605,16 @@ class Store extends ChangeNotifier {
       await _assignLegacyAccountCurrency(db);
       await _seedFinanceCategories(db);
     }
+    if (version >= 20) {
+      await _applyAsset(db, 20);
+      await _assignBudgetCurrency(db);
+    }
     await _seedExerciseCatalog(db);
     await _backfillWorkoutSnapshots(db);
     if (!scheduleExisted && !scheduleBackupExists) {
       await _migrateWorkoutSchedule(db);
     }
-    if (version >= 19)
+    if (version >= 20)
       for (final entry in _requiredColumns.entries) {
         final columns = (await db.rawQuery('PRAGMA table_info(${entry.key})'))
             .map((row) => (row['name'] as String).toLowerCase())
@@ -532,6 +634,10 @@ class Store extends ChangeNotifier {
   static Future<void> _assignLegacyAccountCurrency(DatabaseExecutor db) =>
       db.execute("UPDATE accounts SET currency=COALESCE("
           "(SELECT value FROM settings WHERE key='currency'),'LKR') WHERE currency IS NULL");
+
+  static Future<void> _assignBudgetCurrency(DatabaseExecutor db) => db.execute(
+      "UPDATE budgets SET currency=COALESCE("
+      "(SELECT value FROM settings WHERE key='currency'),'LKR') WHERE currency IS NULL");
 
   static Future<bool> _tableExists(DatabaseExecutor db, String table,
       {bool temporary = false}) async {
@@ -1189,37 +1295,6 @@ class Store extends ChangeNotifier {
       await _observeWorkoutDay(t);
       await t.delete('deleted_records',
           where: 'removed<?', whereArgs: [dayKey(shift(DateTime.now(), -30))]);
-      for (final rule in await t.query('recurring',
-          where: 'paused=0 AND next<=?', whereArgs: [today])) {
-        var d = DateTime.parse(rule['next'] as String);
-        while (dayKey(d).compareTo(today) <= 0) {
-          final day = dayKey(d);
-          final existing = await t.query('occurrences',
-              where: 'rule=? AND day=?', whereArgs: [rule['id'], day]);
-          if (existing.isEmpty) {
-            await t.insert('occurrences', {'rule': rule['id'], 'day': day});
-            await t.insert('transactions', {
-              'day': day,
-              'kind': rule['kind'],
-              'amount': rule['amount'],
-              'account': rule['account'],
-              'category': rule['category'],
-              'description': rule['name']
-            });
-          }
-          final freq = rule['frequency'];
-          if (freq == 'Monthly' || freq == 'Yearly') {
-            final m = DateTime(d.year, d.month + (freq == 'Monthly' ? 1 : 12));
-            final last = DateTime(m.year, m.month + 1, 0).day;
-            d = DateTime(m.year, m.month,
-                (rule['anchor'] as int).clamp(1, last).toInt());
-          } else {
-            d = shift(d, freq == 'Weekly' ? 7 : (rule['intervalDays'] as int));
-          }
-        }
-        await t.update('recurring', {'next': dayKey(d)},
-            where: 'id=?', whereArgs: [rule['id']]);
-      }
     });
     final snapshot = await db.transaction((t) async {
       final records = {for (final name in tables) name: await t.query(name)};
@@ -1232,7 +1307,10 @@ class Store extends ChangeNotifier {
 
   Future<void> sync() async {
     try {
-      await alarms.sync(data, pref('notifications', '0') == '1');
+      final enabled = pref('notifications', '0') == '1';
+      await alarms.sync(data, enabled);
+      if (enabled && pref('finance_notify_budget', '1') == '1')
+        await _notifyBudgetThresholds();
       reminderError = null;
     } catch (e) {
       reminderError = 'Could not schedule reminders: $e';
@@ -1255,7 +1333,17 @@ class Store extends ChangeNotifier {
     final job = _pending.then((_) async {
       await db.transaction(action);
       await refresh();
-      if (reschedule) await sync();
+      if (reschedule) {
+        await sync();
+      } else if (pref('notifications', '0') == '1' &&
+          pref('finance_notify_budget', '1') == '1') {
+        try {
+          await _notifyBudgetThresholds();
+        } catch (e) {
+          reminderError = 'Could not send budget notifications: $e';
+          notifyListeners();
+        }
+      }
     });
     _pending = job.catchError((Object _) {});
     return job;
@@ -1267,7 +1355,10 @@ class Store extends ChangeNotifier {
   Future<void> setting(String key, String value) => write((t) async {
         await t.insert('settings', {'key': key, 'value': value},
             conflictAlgorithm: ConflictAlgorithm.replace);
-      }, reschedule: key == 'notifications' || key == 'snooze');
+      },
+          reschedule: key == 'notifications' ||
+              key == 'snooze' ||
+              key.startsWith('finance_notify_'));
   Future<void> save(String table, RowData record, {int? id, int? minute}) =>
       write((t) async {
         if (id != null)
@@ -1323,7 +1414,8 @@ class Store extends ChangeNotifier {
         }
       },
           reschedule: ['habits', 'tasks', 'accounts', 'custom_reminders']
-              .contains(table));
+                  .contains(table) ||
+              ['recurring', 'budgets', 'loans', 'goals'].contains(table));
   Future<void> remove(String table, int id) => write((t) async {
         final rows = await t.query(table, where: 'id=?', whereArgs: [id]);
         if (rows.isEmpty) return;
@@ -1359,6 +1451,11 @@ class Store extends ChangeNotifier {
             'payload': jsonEncode(bundle)
           });
         }
+        if (table == 'transactions')
+          await _assertUnlinkedFinanceTransaction(t, id);
+        if (table == 'goals' && rows.first['savingsAccount'] != null) {
+          throw StateError('Savings goals retain their contribution history');
+        }
         if (table == 'transactions' &&
             rows.first['activity'] == 'Balance adjustment') {
           throw StateError('Reconcile again to correct an adjustment');
@@ -1371,6 +1468,15 @@ class Store extends ChangeNotifier {
               'Delete the linked refunds before deleting this purchase');
         }
         await t.delete(table, where: 'id=?', whereArgs: [id]);
+        if (table == 'transactions') {
+          for (final account in [
+            rows.first['account'],
+            rows.first['destination']
+          ]) {
+            final row = await _financeRow(t, 'accounts', account);
+            if (row != null) await _ensureSavingsCovered(t, row);
+          }
+        }
       }, reschedule: true);
   Future<void> recover(RowData deleted) => write((t) async {
         final bundle = jsonDecode(deleted['payload']) as Map;
@@ -1421,10 +1527,19 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19]
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
                 .contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
+        if (backup['version'] < 20 && records is Map) {
+          for (final table in [
+            'savings_contributions',
+            'deposit_events',
+            'finance_plans'
+          ]) {
+            records[table] = [];
+          }
+        }
         if (backup['version'] < 19 && records is Map) {
           records['finance_subcategories'] = [];
           records['finance_templates'] = [];
@@ -1499,6 +1614,7 @@ class Store extends ChangeNotifier {
         if (legacySchedule) await _migrateWorkoutSchedule(t);
         await _seedExerciseCatalog(t);
         await _assignLegacyAccountCurrency(t);
+        await _assignBudgetCurrency(t);
         await _seedFinanceCategories(t);
         await _backfillWorkoutSnapshots(t);
         if ((await t.rawQuery('PRAGMA foreign_key_check')).isNotEmpty)
@@ -1517,6 +1633,7 @@ class Store extends ChangeNotifier {
         }
         await _seedExerciseCatalog(t);
         await _assignLegacyAccountCurrency(t);
+        await _assignBudgetCurrency(t);
         await _seedFinanceCategories(t);
       }, reschedule: true);
 }

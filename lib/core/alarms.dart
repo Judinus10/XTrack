@@ -41,8 +41,19 @@ class Alarms {
     return job;
   }
 
+  Future<void> showBudgetThreshold(int id, String title, String body) =>
+      plugin.show(id, title, body, const NotificationDetails(
+        android: AndroidNotificationDetails('xtrack_finance', 'Finance reminders',
+            importance: Importance.high, priority: Priority.high)));
+
   Future<void> _sync(Map<String,List<RowData>> data, bool enabled) async {
-    await plugin.cancelAll();
+    if (enabled) {
+      for (final pending in await plugin.pendingNotificationRequests()) {
+        await plugin.cancel(pending.id);
+      }
+    } else {
+      await plugin.cancelAll();
+    }
     String pref(String key) => data['settings']!
         .where((row) => row['key'] == key).firstOrNull?['value'] ?? '';
     final bodyEnabled = pref('body_notify') == '1';
@@ -83,8 +94,8 @@ class Alarms {
       if(owner==null||owner['archived']==1||owner['completed']!=null)continue;
       await plugin.zonedSchedule(1100000000+(r['id'] as int),r['title'],r['body'],at,actionable,androidScheduleMode:AndroidScheduleMode.inexactAllowWhileIdle,payload:jsonEncode([r['id'],r['title'],r['body'],r['owner'],r['ownerId']]));
     }
-    for(final a in data['accounts']!){
-      if(a['type']=='Fixed deposit' && a['archived']==0 && a['maturity']!=null)await once(500000000+a['id'] as int,'Fixed deposit matures today','Open Finance to review the deposit.',a['maturity'],a['maturityMinute']);
+    for (final reminder in financeReminders(data, now)) {
+      await once(reminder.id, reminder.title, reminder.body, reminder.day, reminder.minute);
     }
     for(final r in data['custom_reminders']!){
       var d=DateTime.parse(r['day']);final gap=r['intervalDays'] as int;

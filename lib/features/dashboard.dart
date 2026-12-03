@@ -145,8 +145,8 @@ class _FinanceState extends ConsumerState<Finance>{
       Wrap(spacing:8,children:[
         ActionChip(label:const Text('Accounts'),onPressed:()=>open(c,const AccountsPage())),
         ActionChip(label:const Text('Transactions'),onPressed:()=>open(c,const TransactionsPage())),
-        ActionChip(label:const Text('Budgets'),onPressed:()=>open(c,const Records('Budget'))),
-        ActionChip(label:const Text('Savings'),onPressed:()=>open(c,const AccountsPage(savingsOnly:true))),
+        ActionChip(label:const Text('Budgets'),onPressed:()=>open(c,const _BudgetsPage())),
+        ActionChip(label:const Text('Savings'),onPressed:()=>open(c,const GoalPage(financeOnly:true))),
         ActionChip(label:const Text('Reports'),onPressed:()=>open(c,const ReportsPage())),
       ]),
       Wrap(spacing:8,children:[
@@ -173,7 +173,9 @@ class _FinanceState extends ConsumerState<Finance>{
       panel(c,[heading('More finance tools'),Wrap(spacing:8,runSpacing:4,children:[
         ActionChip(label:const Text('Templates'),onPressed:()=>open(c,const _FinanceTemplates())),
         ActionChip(avatar:const Icon(Icons.trending_up),label:const Text('Assets'),onPressed:()=>open(c,const Records('Asset'))),
-        ActionChip(avatar:const Icon(Icons.receipt_long_outlined),label:const Text('Loans & recurring'),onPressed:()=>open(c,const FinanceTools())),
+        ActionChip(avatar:const Icon(Icons.receipt_long_outlined),label:const Text('Upcoming payments'),onPressed:()=>open(c,const _UpcomingPayments())),
+        ActionChip(label:const Text('Obligations'),onPressed:()=>open(c,const _ObligationsPage())),
+        ActionChip(label:const Text('Finance reminders'),onPressed:()=>open(c,const _FinanceReminderSettings())),
       ])]),
     ]);
   }
@@ -189,7 +191,7 @@ Widget _accountTile(BuildContext c,Store s,RowData a){
     onTap:()=>open(c,AccountDetail(a)));
 }
 
-void _addFixedDeposit(BuildContext c){open(c,const Editor(kind:'Account',initialAccountType:'Fixed deposit'));}
+void _addFixedDeposit(BuildContext c) => _editDeposit(c,storeOf(c));
 
 Widget _financeTotalsPanel(BuildContext c, Store s) {
   final currencies = {s.pref('currency', 'LKR'), for (final a in s.rows('accounts'))
@@ -288,41 +290,60 @@ class _AccountsPageState extends ConsumerState<AccountsPage>{
   }
 }
 
-class FixedDepositsPage extends ConsumerWidget{
+class FixedDepositsPage extends ConsumerStatefulWidget {
   const FixedDepositsPage({super.key});
-  @override Widget build(BuildContext c,WidgetRef ref){
-    final s=ref.watch(storeProvider);
-    final deposits=s.rows('accounts').where((a)=>a['demo']!=1&&a['type']=='Fixed deposit'&&a['archived']==0).toList()
-      ..sort((a,b)=>(a['maturity']??'9999').compareTo(b['maturity']??'9999'));
-    return Scaffold(appBar:AppBar(title:const Text('Fixed deposits'),actions:[IconButton(tooltip:'Add fixed deposit',onPressed:()=>_addFixedDeposit(c),icon:const Icon(Icons.add))]),
-      body:SafeArea(child:feed([
-        Container(margin:const EdgeInsets.only(bottom:12),padding:const EdgeInsets.all(16),decoration:BoxDecoration(color:green.withAlpha(18),borderRadius:BorderRadius.circular(18)),child:const Row(children:[Icon(Icons.lock_outline,color:green),SizedBox(width:12),Expanded(child:Text('Fixed deposits are kept separate from your available balance.'))])),
-        if(deposits.isEmpty)panel(c,[note('No fixed deposits yet.'),FilledButton.icon(onPressed:()=>_addFixedDeposit(c),icon:const Icon(Icons.add),label:const Text('Add fixed deposit'))]),
-        for(final a in deposits)_fixedDepositCard(c,s,a),
-        if(deposits.isNotEmpty)panel(c,[const Icon(Icons.calendar_month_outlined,color:green),note('When a deposit matures, record its payout here.')]),
-      ])));
+  @override
+  ConsumerState<FixedDepositsPage> createState()=>_FixedDepositsState();
+}
+
+class _FixedDepositsState extends ConsumerState<FixedDepositsPage> {
+  String filter = 'Active';
+  @override
+  Widget build(BuildContext c) {
+    final s = ref.watch(storeProvider);
+    final deposits = s.rows('accounts').where((r) => r['demo'] != 1 && r['type'] == 'Fixed deposit').where((r) {
+      final maturity = DateTime.tryParse(r['maturity'] ?? '');
+      final due = maturity == null ? null : dayKey(maturity);
+      return switch (filter) {
+        'Closed' => r['archived'] == 1,
+        'Matured' => r['archived'] == 0 && due != null && due.compareTo(today) <= 0,
+        'Upcoming' => r['archived'] == 0 && due != null && due.compareTo(today) > 0 &&
+            due.compareTo(dayKey(shift(DateTime.now(), 30))) <= 0,
+        'Renewed' => r['archived'] == 0 && r['fdStatus'] == 'Renewed',
+        _ => r['archived'] == 0,
+      };
+    }).toList()..sort((a,b) => (a['maturity'] as String? ?? '9999').compareTo(b['maturity'] as String? ?? '9999'));
+    return screen('Fixed deposits', feed([
+      link('Add fixed deposit', () => _addFixedDeposit(c)),
+      filters(['Active','Upcoming','Matured','Renewed','Closed'], filter, (value)=>setState(()=>filter=value)),
+      if (deposits.isEmpty) note('No deposits in this view.'),
+      for(final a in deposits) _fixedDepositCard(c,s,a),
+    ]));
   }
 }
 
-Widget _fixedDepositCard(BuildContext c,Store s,RowData a){
-  final start=DateTime.tryParse(a['started']??'')??DateTime.now(),maturity=DateTime.tryParse(a['maturity']??'')??DateTime.now();
-  final span=maturity.difference(start).inDays,elapsed=DateTime.now().difference(start).inDays;
-  final progress=span<=0?0.0:(elapsed/span).clamp(0.0,1.0).toDouble(),remaining=maturity.difference(DateTime.now()).inDays;
-  final expected=a['expected'] as int? ?? s.balance(a),bank=a['bank']?.toString()??'';
+Widget _fixedDepositCard(BuildContext c,Store s,RowData a) {
+  final currency=s.accountCurrency(a);
+  final maturity=a['maturity'] as String?;
+  final status=a['archived']==1?'Closed':a['fdStatus']=='Renewed'?'Renewed':
+      maturity != null && maturity.compareTo(today)<=0?'Matured':'Active';
+  final events=s.rows('deposit_events').where((r)=>r['account']==a['id']).toList();
+  final received=events.fold<int>(0,(total,row)=>total+(row['interest'] as int));
   return panel(c,[
-    Row(children:[badge(a),const SizedBox(width:10),Expanded(child:Text(bank.isNotEmpty?bank:a['name'],style:Theme.of(c).textTheme.titleMedium?.copyWith(fontWeight:FontWeight.w700))),
-      IconButton(tooltip:'Edit fixed deposit',onPressed:()=>edit(c,'Account',a),icon:const Icon(Icons.edit_outlined)),
-      PopupMenuButton<String>(onSelected:(v){if(v=='payout')payout(c,s,a);else if(v=='edit')edit(c,'Account',a);},itemBuilder:(_)=>const [PopupMenuItem(value:'edit',child:Text('Edit')),PopupMenuItem(value:'payout',child:Text('Record payout'))])]),
-    const SizedBox(height:12),
-    Row(children:[
-      Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('Deposit amount'),const SizedBox(height:4),Text(s.money(s.balance(a),currency:s.accountCurrency(a)),style:const TextStyle(fontWeight:FontWeight.w700,color:green))])),
-      Expanded(child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[const Text('Matures on'),const SizedBox(height:4),Text(a['maturity']??'Not set',style:const TextStyle(fontWeight:FontWeight.w600))])),
+    heading(a['name'],action:link('Details',()=>open(c,AccountDetail(a)))),
+    Text("${a['bank'] ?? ''} | $status"),
+    Text('Principal ${s.money(s.balance(a),currency:currency)}'),
+    Text('Maturity ${maturity ?? 'Not set'}'),
+    Text('Estimated maturity amount ${s.money(a['expected'] ?? s.balance(a),currency:currency)}'),
+    if (a['fdRate'] != null && a['fdRate'] > 0) Text("Annual rate ${decimal(a['fdRate'])}% | ${a['fdMethod']} | ${a['fdFrequency']}"),
+    Text('Recorded gross interest ${s.money(received,currency:currency)}'),
+    if(a['archived']==0) Wrap(spacing:8,children:[
+      FilledButton.tonal(onPressed:()=>_depositAction(c,s,a),child:const Text('Manage deposit')),
+      TextButton(onPressed:()=>_editDeposit(c,s,a),child:const Text('Edit terms')),
     ]),
-    const SizedBox(height:10),Row(children:[const Expanded(child:Text('Expected payout')),Text(s.money(expected,currency:s.accountCurrency(a)),style:const TextStyle(fontWeight:FontWeight.w700,color:green))]),
-    const SizedBox(height:12),Row(children:[const Expanded(child:Text('Maturity progress')),Text('${(progress*100).round()}%',style:const TextStyle(fontWeight:FontWeight.w700,color:green))]),
-    const SizedBox(height:6),LinearProgressIndicator(value:progress,minHeight:7,borderRadius:BorderRadius.circular(8)),
-    const SizedBox(height:6),Text(remaining<0?'Matured · record payout':remaining==0?'Matures today':'${remaining} days remaining',style:Theme.of(c).textTheme.bodySmall),
-    if(remaining<=0)Align(alignment:Alignment.centerRight,child:FilledButton.tonal(onPressed:()=>payout(c,s,a),child:const Text('Record payout'))),
+    for (final event in events.reversed) note("${event['day']} | ${event['kind']}"
+        "${event['interest'] == 0 ? '' : ' | Interest ${s.money(event['interest'],currency:currency)}'}"
+        "${event['tax'] == 0 && event['fee'] == 0 ? '' : ' | Tax and fees ${s.money(event['tax'] + event['fee'],currency:currency)}'}"),
   ]);
 }
 
@@ -448,8 +469,26 @@ class AccountDetail extends ConsumerWidget{
           if(account['created']!=null) Text("Created ${account['created']}"),
           Text('Opening balance ${s.money(account['opening'],currency:currency)}'),
           if(account['archived']==1) const Text('Archived'),
-          if(fixed)...[const SizedBox(height:12),Text('Matures on ${account['maturity']??'Date not set'}'),Text('Expected payout · ${s.money(account['expected'] as int? ?? s.balance(account),currency:currency)}'),if(account['archived']==0)Align(alignment:Alignment.centerRight,child:FilledButton.tonal(onPressed:()=>payout(c,s,account),child:const Text('Record payout')))] ]),
+          if(fixed)...[const SizedBox(height:12),Text('Matures on ${account['maturity']??'Date not set'}'),Text('Expected payout · ${s.money(account['expected'] as int? ?? s.balance(account),currency:currency)}'),if(account['archived']==0)Align(alignment:Alignment.centerRight,child:FilledButton.tonal(onPressed:()=>_depositAction(c,s,account),child:const Text('Manage deposit')))] ]),
         if(!fixed)panel(c,[heading('Monthly balance trend'),SizedBox(height:155,child:LineChart(LineChartData(minX:0,maxX:(spots.length-1).toDouble(),titlesData:axis(labels),gridData:const FlGridData(show:false),borderData:FlBorderData(show:false),lineBarsData:[LineChartBarData(spots:spots,color:green,barWidth:3,dotData:const FlDotData(show:true),belowBarData:BarAreaData(show:true,color:green.withAlpha(24)))])))]),
+        if(s.rows('loans').any((row)=>row['account']==account['id']) ||
+            s.rows('repayments').any((row)=>row['account']==account['id']))
+          panel(c,[
+            heading('Loan principal activity',action:link('Obligations',()=>open(c,const _ObligationsPage()))),
+            for(final row in s.rows('loans').where((row)=>row['account']==account['id'] && row['existing']==0))
+              ListTile(title:Text(row['name']),subtitle:Text("${row['day']} | ${row['kind']=='Debt'?'Borrowed':'Lent'}"),
+                trailing:Text(s.money(row['principal'],currency:currency))),
+            for(final row in s.rows('repayments').where((row)=>row['account']==account['id']))
+              ListTile(title:Text(label(s,'loans',row['loan'])),subtitle:Text("${row['day']} | Principal repayment"),
+                trailing:Text(s.money(row['principal'],currency:currency))),
+          ]),
+        if(account['type']=='Credit card') panel(c,[
+          heading('Credit card'),
+          if(account['creditLimit']!=null) Text('Credit limit ${s.money(account['creditLimit'],currency:currency)}'),
+          if(account['statementDay']!=null) Text("Statement day ${account['statementDay']}"),
+          if(account['cardDue']!=null) Text("Payment due ${account['cardDue']}"),
+          if(account['archived']==0) FilledButton.tonal(onPressed:()=>_payCreditCard(c,s,account),child:const Text('Pay credit card')),
+        ]),
         if(account['archived']==0) panel(c, [Wrap(spacing:8, children:[
           for(final kind in ['Transfer',if(account['type']=='Bank account') 'Withdrawal',
             if(account['type']=='Cash') 'Deposit','Balance adjustment'])

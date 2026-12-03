@@ -71,23 +71,3 @@ class _PatternState extends State<PatternPad>{
     child:SizedBox(width:210,height:210,child:Wrap(children:[for(var i=0;i<9;i++)SizedBox(width:70,height:70,child:Center(child:Icon(Icons.circle,color:nodes.contains(i)?green:Colors.grey)))]))));
 }
 Future<String?> pattern(BuildContext c,String title)=>showDialog<String>(context:c,builder:(ctx)=>AlertDialog(title:Text(title),content:Column(mainAxisSize:MainAxisSize.min,children:[const Text('Connect at least four dots'),PatternPad((v)=>Navigator.pop(ctx,v))])));
-Future<void> payout(BuildContext c,Store s,RowData deposit)=>guard(c,()async{
-  final accounts=s.rows('accounts').where((a)=>a['archived']==0&&a['type']!='Fixed deposit'&&a['demo']==deposit['demo']&&s.accountCurrency(a)==s.accountCurrency(deposit));
-  final destination=await showDialog<int>(context:c,builder:(ctx)=>SimpleDialog(title:const Text('Receive payout into'),children:[for(final a in accounts)SimpleDialogOption(onPressed:()=>Navigator.pop(ctx,a['id']),child:Text(a['name']))]));
-  if(destination==null||!c.mounted)return;
-  final principal=s.balance(deposit);
-  final input=await prompt(c,'Actual payout',initial:decimal(deposit['expected']??principal));if(input==null)return;
-  final amount=minor(input);if(amount==null||amount<0||principal<=0)throw StateError('Check principal and payout');
-  await s.write((t)async{
-    final updated=await t.update('accounts',{'archived':1},where:'id=? AND archived=0',whereArgs:[deposit['id']]);
-    if(updated!=1)throw StateError('Already paid out');
-    await t.insert('transactions',{'kind':'Transfer','account':deposit['id'],'destination':destination,'amount':principal,'day':today});
-    final difference=amount-principal;
-    if(difference!=0){
-      final kind=difference>0?'Income':'Expense',name=difference>0?'Deposit interest':'Deposit fee';
-      await t.rawInsert('INSERT OR IGNORE INTO categories(name,kind) VALUES(?,?)',[name,kind]);
-      final category=(await t.query('categories',where:'name=? AND kind=?',whereArgs:[name,kind])).single;
-      await t.insert('transactions',{'kind':kind,'account':destination,'category':category['id'],'amount':difference.abs(),'day':today});
-    }
-  },reschedule:true);
-});

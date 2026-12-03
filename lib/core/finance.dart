@@ -129,6 +129,11 @@ extension FinanceStore on Store {
 
   Iterable<RowData> reportingTransactions([Iterable<RowData>? records]) {
     final currency = pref('currency', 'LKR');
+    return transactionsInCurrency(currency, records);
+  }
+
+  Iterable<RowData> transactionsInCurrency(String currency,
+      [Iterable<RowData>? records]) {
     final accountIds = rows('accounts')
         .where((a) => accountCurrency(a) == currency)
         .map((a) => a['id'])
@@ -211,6 +216,8 @@ extension FinanceStore on Store {
       await db.delete('snoozes',
           where: 'owner=? AND ownerId=?', whereArgs: ['accounts', id]);
       await db.update('accounts', fields, where: 'id=?', whereArgs: [id]);
+      final updated = (await _financeRow(db, 'accounts', id))!;
+      await _ensureSavingsCovered(db, updated);
     }, reschedule: true);
   }
 
@@ -220,6 +227,7 @@ extension FinanceStore on Store {
             id == null ? null : await _financeRow(db, 'transactions', id);
         if (id != null && previous == null)
           throw StateError('Transaction no longer exists');
+        if (id != null) await _assertUnlinkedFinanceTransaction(db, id);
         final token = input['requestId'];
         if (id == null &&
             token != null &&
@@ -442,14 +450,40 @@ extension FinanceStore on Store {
           await db
               .update('transactions', record, where: 'id=?', whereArgs: [id]);
         }
+        for (final accountId in {
+          account['id'],
+          destination?['id'],
+          previous?['account'],
+          previous?['destination']
+        }.whereType<int>()) {
+          final affected = await _financeRow(db, 'accounts', accountId);
+          if (affected == null) continue;
+          await _ensureSavingsCovered(db, affected);
+          final limit = affected['creditLimit'] as int?;
+          if (limit != null &&
+              affected['type'] == 'Credit card' &&
+              await _databaseBalance(db, affected) < -limit) {
+            throw StateError('Transaction would exceed the credit limit');
+          }
+        }
       });
 
   /// Refunds reduce spending on the refund date. Split refunds offset the
   /// original allocations in entry order, across all refunds for the purchase.
   Map<int?, int> spendingByCategory(Iterable<RowData> records) {
     final totals = <int?, int>{};
-    void add(int? category, int amount) => totals
-        .update(category, (value) => value + amount, ifAbsent: () => amount);
+    for (final entry in spendingAllocations(records).entries) {
+      totals.update(entry.key.$1, (value) => value + entry.value,
+          ifAbsent: () => entry.value);
+    }
+    return totals;
+  }
+
+  Map<(int?, int?), int> spendingAllocations(Iterable<RowData> records) {
+    final totals = <(int?, int?), int>{};
+    void add(int? category, int? subcategory, int amount) =>
+        totals.update((category, subcategory), (value) => value + amount,
+            ifAbsent: () => amount);
 
     final all = rows('transactions');
     final byId = {for (final row in all) row['id']: row};
@@ -458,11 +492,19 @@ extension FinanceStore on Store {
         .firstOrNull?['id'] as int?;
     for (final row in records) {
       final fee = row['fee'] as int? ?? 0;
-      if (fee != 0) add(feeCategory, fee);
+      if (fee != 0) {
+        final feeName =
+            financeKind(row) == 'Withdrawal' ? 'ATM fees' : 'Bank charges';
+        final sub = rows('finance_subcategories')
+            .where((r) => r['category'] == feeCategory && r['name'] == feeName)
+            .firstOrNull?['id'] as int?;
+        add(feeCategory, sub, fee);
+      }
       final kind = financeKind(row);
       if (kind == 'Expense') {
         for (final split in _allocations(row)) {
-          add(split['category'] as int?, split['amount'] as int);
+          add(split['category'] as int?, split['subcategory'] as int?,
+              split['amount'] as int);
         }
       } else if (kind == 'Refund') {
         final purchase = byId[row['refundOf']];
@@ -480,7 +522,9 @@ extension FinanceStore on Store {
           final offset = skip.clamp(0, allocated);
           skip -= offset;
           final refund = remaining.clamp(0, allocated - offset);
-          if (refund != 0) add(split['category'] as int?, -refund);
+          if (refund != 0)
+            add(split['category'] as int?, split['subcategory'] as int?,
+                -refund);
           remaining -= refund;
         }
       }

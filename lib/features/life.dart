@@ -73,7 +73,15 @@ Future<void> addMenu(BuildContext c, int index, DateTime date) async {
   if (kind == 'Account') {
     final type = await choose(c, 'Account type', financeAccountTypes);
     if (type == null || !c.mounted) return;
-    await open(c, Editor(kind: 'Account', initialAccountType: type));
+    if (type == 'Fixed deposit') {
+      _editDeposit(c, s);
+    } else {
+      await open(c, Editor(kind: 'Account', initialAccountType: type));
+    }
+    return;
+  }
+  if (kind == 'Budget') {
+    await open(c, const _BudgetsPage());
     return;
   }
   if (units.containsKey(kind) ||
@@ -1085,199 +1093,6 @@ class _SearchState extends ConsumerState<SearchRecords> {
                         : group.value == 'Personal'
                             ? entry(c, r['kind'], r)
                             : edit(c, group.value, r))
-        ]));
-  }
-}
-
-class FinanceTools extends ConsumerWidget {
-  const FinanceTools({super.key});
-  Future<void> addSchedule(BuildContext c, Store s) async {
-    final choice =
-        await choose(c, 'Add a payment', ['Recurring payment', 'Subscription']);
-    if (choice == null || !c.mounted) return;
-    await create(c, s, choice == 'Subscription' ? 'Subscription' : 'Recurring');
-  }
-
-  Future<void> create(BuildContext c, Store s, String kind) async {
-    final name = await prompt(c, 'Name');
-    if (name == null || name.isEmpty || !c.mounted) return;
-    final amount = minor(await prompt(c, 'Amount') ?? '');
-    if (amount == null || amount <= 0 || !c.mounted) return;
-    final accts = s
-        .rows('accounts')
-        .where((a) => a['archived'] == 0 && a['type'] != 'Fixed deposit')
-        .toList();
-    String display(RowData a) => "${a['name']} (#${a['id']})";
-    final pick = await choose(c, 'Account', accts.map(display).toList());
-    if (pick == null || !c.mounted) return;
-    final acct = accts.firstWhere((a) => display(a) == pick)['id'];
-    final day = await showDatePicker(
-        context: c,
-        initialDate: DateTime.now(),
-        firstDate: DateTime(1900),
-        lastDate: kind == 'Debt' || kind == 'Lending'
-            ? DateTime.now()
-            : DateTime(2200));
-    if (day == null || !c.mounted) return;
-    if (kind == 'Debt' || kind == 'Lending') {
-      final due = await showDatePicker(
-          context: c,
-          initialDate: day,
-          firstDate: day,
-          lastDate: DateTime(2200));
-      if (due == null) return;
-      await s.save('loans', {
-        'name': name,
-        'kind': kind,
-        'account': acct,
-        'principal': amount,
-        'day': dayKey(day),
-        'due': dayKey(due)
-      });
-      return;
-    }
-    final type = kind == 'Subscription'
-        ? 'Expense'
-        : await choose(c, 'Transaction type', ['Income', 'Expense']);
-    if (type == null || !c.mounted) return;
-    final categories = s.rows('categories').where((a) => a['kind'] == type);
-    final cat = await choose(
-        c, 'Category', categories.map((v) => v['name'] as String).toList());
-    if (cat == null || !c.mounted) return;
-    final freq = await choose(
-        c, 'Frequency', ['Daily', 'Weekly', 'Monthly', 'Yearly', 'Custom']);
-    if (freq == null || !c.mounted) return;
-    final days = freq == 'Custom'
-        ? int.tryParse(await prompt(c, 'Interval in days') ?? '')
-        : 1;
-    if (days == null || days < 1) return;
-    if (!c.mounted ||
-        !await confirm(c, 'Enable automatic posting?',
-            'Due occurrences from the selected date will post to the account.'))
-      return;
-    await s.save('recurring', {
-      'name': name,
-      'account': acct,
-      'kind': type,
-      'category': categories.firstWhere((r) => r['name'] == cat)['id'],
-      'amount': amount,
-      'subscription': kind == 'Subscription' ? 1 : 0,
-      'next': dayKey(day),
-      'frequency': freq,
-      'anchor': day.day,
-      'intervalDays': days
-    });
-  }
-
-  int remaining(Store s, RowData l) =>
-      l['principal'] -
-      s
-          .rows('repayments')
-          .where((r) => r['loan'] == l['id'])
-          .fold<int>(0, (v, r) => v + (r['principal'] as int));
-  Future<void> repay(BuildContext c, Store s, RowData loan) async {
-    final principal = minor(await prompt(c, 'Principal repaid') ?? '');
-    if (principal == null || !c.mounted) return;
-    final interest =
-        minor(await prompt(c, 'Interest paid', initial: '0') ?? '');
-    if (interest == null) return;
-    if (principal < 0 || interest < 0 || principal + interest == 0)
-      throw StateError('Enter a valid payment');
-    await s.write((t) async {
-      final paid = (await t.rawQuery(
-              'SELECT COALESCE(SUM(principal),0) AS n FROM repayments WHERE loan=?',
-              [loan['id']]))
-          .single['n'] as int;
-      if (paid + principal > loan['principal'])
-        throw StateError('Principal exceeds outstanding balance');
-      await t.insert('repayments', {
-        'loan': loan['id'],
-        'account': loan['account'],
-        'day': today,
-        'principal': principal,
-        'interest': interest
-      });
-      if (interest > 0) {
-        final kind = loan['kind'] == 'Debt' ? 'Expense' : 'Income';
-        await t.rawInsert(
-            'INSERT OR IGNORE INTO categories(name,kind) VALUES(?,?)',
-            ['Loan interest', kind]);
-        final cat = (await t.query('categories',
-                where: 'name=? AND kind=?', whereArgs: ['Loan interest', kind]))
-            .single;
-        await t.insert('transactions', {
-          'kind': kind,
-          'amount': interest,
-          'category': cat['id'],
-          'day': today,
-          'account': loan['account'],
-          'description': loan['name']
-        });
-      }
-    });
-  }
-
-  @override
-  Widget build(BuildContext c, WidgetRef ref) {
-    final s = ref.watch(storeProvider), loans = s.rows('loans');
-    final totals = s.financeTotals(excludeDemo: false);
-    final assets = totals.assets, debt = totals.liabilities;
-    return screen(
-        'Loans & recurring',
-        feed([
-          panel(c, [
-            heading('Net worth'),
-            Text(s.money(assets - debt),
-                style: Theme.of(c)
-                    .textTheme
-                    .headlineSmall
-                    ?.copyWith(fontWeight: FontWeight.bold)),
-            note('Assets ${s.money(assets)} · Liabilities ${s.money(debt)}')
-          ]),
-          panel(c, [
-            heading('Borrowing and lending'),
-            Wrap(spacing: 8, children: [
-              for (final k in ['Debt', 'Lending'])
-                ActionChip(
-                    label: Text('Add $k'),
-                    onPressed: () => guard(c, () => create(c, s, k)))
-            ])
-          ]),
-          for (final l in loans)
-            panel(c, [
-              heading(l['name']),
-              note(
-                  "${l['kind']} · Due ${l['due']} · ${s.money(remaining(s, l))} outstanding"),
-              if (remaining(s, l) > 0)
-                FilledButton.tonal(
-                    onPressed: () => guard(c, () => repay(c, s, l)),
-                    child: const Text('Record repayment')),
-              for (final r
-                  in s.rows('repayments').where((r) => r['loan'] == l['id']))
-                note(
-                    "${r['day']} · ${s.money(r['principal'])} principal + ${s.money(r['interest'])} interest")
-            ]),
-          panel(c, [
-            heading('Recurring payments and subscriptions',
-                action: ActionChip(
-                    label: const Text('Add'),
-                    onPressed: () => addSchedule(c, s))),
-            if (s.rows('recurring').isEmpty)
-              note('No recurring payments or subscriptions yet.'),
-            for (final r in s.rows('recurring'))
-              SwitchListTile(
-                  title: Text(r['name']),
-                  subtitle: Text(
-                      "${r['subscription'] == 1 ? 'Subscription' : 'Recurring'} · ${r['frequency']} · ${s.money(r['amount'])} · Next ${r['next']}"),
-                  value: r['paused'] == 0,
-                  onChanged: (v) => guard(
-                      c,
-                      () => s.change('recurring', r['id'], {
-                            'paused': v ? 0 : 1,
-                            if (v && r['next'].compareTo(today) < 0)
-                              'next': today
-                          })))
-          ])
         ]));
   }
 }
