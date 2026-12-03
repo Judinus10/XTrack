@@ -4,6 +4,57 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:xtrack/core/store.dart';
 
+Future<void> _createLegacyWorkoutTables(Database db,
+    {required bool withWeekday}) async {
+  await db.execute('''
+    CREATE TABLE exercise_catalog(
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL UNIQUE,
+      equipment TEXT NOT NULL DEFAULT '',
+      unit TEXT NOT NULL DEFAULT 'kg',
+      guide_asset TEXT NOT NULL DEFAULT '',
+      archived INTEGER NOT NULL DEFAULT 0
+    )
+  ''');
+  await db.execute('''
+    CREATE TABLE workout_templates(
+      id INTEGER PRIMARY KEY,
+      name TEXT NOT NULL,
+      ${withWeekday ? 'weekday INTEGER NOT NULL UNIQUE,' : ''}
+      banner_asset TEXT NOT NULL DEFAULT '',
+      created INTEGER NOT NULL
+    )
+  ''');
+  await db.execute('''
+    CREATE TABLE template_exercises(
+      id INTEGER PRIMARY KEY, template INTEGER NOT NULL, exercise INTEGER NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0, target_sets INTEGER NOT NULL DEFAULT 3,
+      target_reps INTEGER NOT NULL DEFAULT 10, target_load INTEGER NOT NULL DEFAULT 0
+    )
+  ''');
+  await db.execute('''
+    CREATE TABLE workout_sessions(
+      id INTEGER PRIMARY KEY, template INTEGER, name TEXT NOT NULL,
+      weekday INTEGER NOT NULL, day TEXT NOT NULL, banner_asset TEXT NOT NULL DEFAULT '',
+      started INTEGER NOT NULL, ended INTEGER, active_exercise INTEGER,
+      notes TEXT NOT NULL DEFAULT ''
+    )
+  ''');
+  await db.execute('''
+    CREATE TABLE workout_session_exercises(
+      id INTEGER PRIMARY KEY, session INTEGER NOT NULL, exercise INTEGER NOT NULL,
+      position INTEGER NOT NULL DEFAULT 0
+    )
+  ''');
+  await db.execute('''
+    CREATE TABLE workout_sets(
+      id INTEGER PRIMARY KEY, session INTEGER NOT NULL, exercise INTEGER NOT NULL,
+      set_no INTEGER NOT NULL, reps INTEGER NOT NULL, load INTEGER NOT NULL DEFAULT 0,
+      elapsed_seconds INTEGER NOT NULL DEFAULT 0, started_at INTEGER, completed_at INTEGER
+    )
+  ''');
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late DatabaseFactory factory;
@@ -31,6 +82,24 @@ void main() {
       );
       expect(created.map((row) => row['name']), containsAll(tables));
       expect(await db.query('workout_schedule'), isEmpty);
+      final exercises = await db.query('exercise_catalog');
+      expect(
+        exercises.map((row) => row['muscle_group']).toSet(),
+        containsAll([
+          'Chest',
+          'Back',
+          'Shoulders',
+          'Biceps',
+          'Triceps',
+          'Forearms',
+          'Quadriceps',
+          'Hamstrings',
+          'Glutes',
+          'Calves',
+          'Abdominals',
+          'Cardio',
+        ]),
+      );
 
       final columns = await db.rawQuery('PRAGMA table_info(body_measurements)');
       expect(
@@ -126,21 +195,63 @@ void main() {
       () async {
     final db = await factory.openDatabase(inMemoryDatabasePath);
     try {
+      await _createLegacyWorkoutTables(db, withWeekday: false);
       await db.execute('''
-        CREATE TABLE workout_templates(
-          id INTEGER PRIMARY KEY,
-          name TEXT NOT NULL,
-          banner_asset TEXT NOT NULL DEFAULT '',
-          created INTEGER NOT NULL
+        CREATE TABLE workout_schedule(
+          weekday INTEGER PRIMARY KEY, template INTEGER, rest INTEGER NOT NULL DEFAULT 0
         )
       ''');
       await db.execute(
           'CREATE TABLE user_records(id INTEGER PRIMARY KEY, value TEXT)');
+      await db.insert('exercise_catalog', {
+        'id': 5,
+        'name': 'Existing custom exercise',
+        'equipment': 'Dumbbell',
+      });
       await db.insert('workout_templates', {
         'id': 42,
         'name': 'Unscheduled routine',
         'banner_asset': 'local-image.jpg',
         'created': 123,
+      });
+      await db.insert('workout_schedule', {
+        'weekday': 3,
+        'template': 42,
+        'rest': 0,
+      });
+      await db.insert('template_exercises', {
+        'id': 9,
+        'template': 42,
+        'exercise': 5,
+        'position': 0,
+        'target_sets': 3,
+        'target_reps': 8,
+        'target_load': 1200,
+      });
+      await db.insert('workout_sessions', {
+        'id': 21,
+        'template': 42,
+        'name': 'Previous workout',
+        'weekday': 2,
+        'day': '2026-01-05',
+        'started': 1000,
+        'ended': 2000,
+      });
+      await db.insert('workout_session_exercises', {
+        'id': 31,
+        'session': 21,
+        'exercise': 5,
+        'position': 0,
+      });
+      await db.insert('workout_sets', {
+        'id': 41,
+        'session': 21,
+        'exercise': 5,
+        'set_no': 1,
+        'reps': 8,
+        'load': 1200,
+        'elapsed_seconds': 30,
+        'completed_at': 2000,
       });
       await db.insert('user_records', {'id': 7, 'value': 'keep'});
 
@@ -153,7 +264,19 @@ void main() {
       expect(routine['banner_asset'], 'local-image.jpg');
       expect(routine['created'], 123);
       expect(routine['weekday'], isNull);
-      expect(await db.query('workout_schedule'), isEmpty);
+      expect(await db.query('workout_schedule'), [
+        {'weekday': 3, 'template': 42, 'rest': 0}
+      ]);
+      expect(
+          (await db.query('template_exercises')).single['target_load'], 1200);
+      expect((await db.query('workout_sessions')).single['ended'], 2000);
+      expect((await db.query('workout_session_exercises')).single['id'], 31);
+      expect((await db.query('workout_sets')).single['elapsed_seconds'], 30);
+      expect(
+        (await db.query('exercise_catalog', where: 'id=?', whereArgs: [5]))
+            .single['name'],
+        'Existing custom exercise',
+      );
       expect((await db.query('user_records')).single['value'], 'keep');
     } finally {
       await db.close();
@@ -164,27 +287,23 @@ void main() {
       () async {
     final db = await factory.openDatabase(inMemoryDatabasePath);
     try {
-      await db.execute('''
-        CREATE TABLE workout_templates(
-          id INTEGER PRIMARY KEY,
-          name TEXT NOT NULL,
-          weekday INTEGER NOT NULL,
-          banner_asset TEXT NOT NULL DEFAULT '',
-          created INTEGER NOT NULL
-        )
-      ''');
+      await _createLegacyWorkoutTables(db, withWeekday: true);
+      await db.insert('exercise_catalog', {
+        'id': 5,
+        'name': 'Existing exercise',
+      });
       await db.insert('workout_templates', {
         'id': 12,
         'name': 'Monday routine',
         'weekday': 1,
         'created': 123,
       });
-
       await Store.migrate(db, 7, schemaVersion);
 
       expect(await db.query('workout_schedule'), [
         {'weekday': 1, 'template': 12, 'rest': 0}
       ]);
+      expect(await db.query('workout_templates'), hasLength(1));
     } finally {
       await db.close();
     }

@@ -47,7 +47,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 8;
+const schemaVersion = 11;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -97,6 +97,7 @@ class Store extends ChangeNotifier {
 
   static Future<void> migrate(Database db, int from, int to) async {
     for (var v = from + 1; v <= to; v++) {
+      if (v == 10 && from < 8) await _ensureWorkoutWeekdayColumn(db);
       await _applyAsset(db, v);
     }
     if (from < 8 && to >= 8) await _migrateWorkoutSchedule(db);
@@ -176,6 +177,8 @@ class Store extends ChangeNotifier {
         'muscle_groups',
         'estimated_minutes'
       ],
+      'exercise_catalog': ['muscle_group'],
+      'workout_sessions': ['rest_until'],
     };
     for (final entry in requiredColumns.entries) {
       final columns = (await db.rawQuery('PRAGMA table_info(${entry.key})'))
@@ -188,6 +191,7 @@ class Store extends ChangeNotifier {
 
   static Future<void> _repairSchema(DatabaseExecutor db) async {
     for (var v = 1; v < schemaVersion; v++) {
+      if (v == 10) continue;
       await _applyAsset(db, v, repairOnly: true);
     }
     await _applyAsset(db, schemaVersion);
@@ -480,7 +484,8 @@ class Store extends ChangeNotifier {
               (until == null || (r['day'] as String).compareTo(until) <= 0))
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
-        if (backup is! Map || ![3, 4, 5, 6, 7, 8].contains(backup['version']))
+        if (backup is! Map ||
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11].contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
         if (backup['version'] == 3 && records is Map) {

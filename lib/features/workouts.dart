@@ -1,10 +1,36 @@
 part of '../main.dart';
 
-const workoutDayNames = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday'];
-String workoutDayName(int day) => workoutDayNames[(day - 1).clamp(0, 6).toInt()];
+const workoutDayNames = [
+  'Monday',
+  'Tuesday',
+  'Wednesday',
+  'Thursday',
+  'Friday',
+  'Saturday',
+  'Sunday'
+];
+const workoutMuscleGroups = [
+  'Chest',
+  'Back',
+  'Shoulders',
+  'Biceps',
+  'Triceps',
+  'Forearms',
+  'Quadriceps',
+  'Hamstrings',
+  'Glutes',
+  'Calves',
+  'Abdominals',
+  'Cardio',
+  'General',
+];
+String workoutDayName(int day) =>
+    workoutDayNames[(day - 1).clamp(0, 6).toInt()];
 
 Widget workoutBanner(String? path, {double radius = 16}) {
-  final file = path == null || path.isEmpty || path.startsWith('assets/') ? null : File(path);
+  final file = path == null || path.isEmpty || path.startsWith('assets/')
+      ? null
+      : File(path);
   final exists = file?.existsSync() ?? false;
   return ClipRRect(
     borderRadius: BorderRadius.circular(radius),
@@ -14,7 +40,9 @@ Widget workoutBanner(String? path, {double radius = 16}) {
       child: ColoredBox(
         color: const Color(0xff10263b),
         child: exists
-            ? Image.file(file!, fit: BoxFit.contain, alignment: Alignment.center,
+            ? Image.file(file!,
+                fit: BoxFit.contain,
+                alignment: Alignment.center,
                 errorBuilder: (_, __, ___) => const _BannerPlaceholder())
             : const _BannerPlaceholder(),
       ),
@@ -35,26 +63,34 @@ class WorkoutImageViewer extends StatelessWidget {
   final String path;
   @override
   Widget build(BuildContext c) => Scaffold(
-    backgroundColor: Colors.black,
-    appBar: AppBar(
-      backgroundColor: Colors.black,
-      foregroundColor: Colors.white,
-      title: const Text('Routine image'),
-    ),
-    body: InteractiveViewer(
-      minScale: 0.5,
-      maxScale: 5,
-      child: Center(child: Image.file(File(path), fit: BoxFit.contain)),
-    ),
-  );
+        backgroundColor: Colors.black,
+        appBar: AppBar(
+          backgroundColor: Colors.black,
+          foregroundColor: Colors.white,
+          title: const Text('Routine image'),
+        ),
+        body: InteractiveViewer(
+          minScale: 0.5,
+          maxScale: 5,
+          child: Center(child: Image.file(File(path), fit: BoxFit.contain)),
+        ),
+      );
 }
 
 class _BannerPlaceholder extends StatelessWidget {
   const _BannerPlaceholder();
-  @override Widget build(BuildContext c) => const Center(child: Column(
-    mainAxisSize: MainAxisSize.min,
-    children: [Icon(Icons.add_photo_alternate_outlined, color: Colors.white70, size: 38), SizedBox(height: 8), Text('Upload your workout image', style: TextStyle(color: Colors.white70))],
-  ));
+  @override
+  Widget build(BuildContext c) => const Center(
+          child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(Icons.add_photo_alternate_outlined,
+              color: Colors.white70, size: 38),
+          SizedBox(height: 8),
+          Text('Upload your workout image',
+              style: TextStyle(color: Colors.white70))
+        ],
+      ));
 }
 
 Future<String?> pickWorkoutBanner(BuildContext c) async {
@@ -75,31 +111,44 @@ Future<String?> takeWorkoutBanner(BuildContext c) async {
   }
 }
 
-Future<void> setupWorkoutDay(BuildContext c, Store s, int weekday, {RowData? existing}) async {
-  final defaultName = switch (weekday) {1 => 'Push A', 2 => 'Pull A', 3 => 'Legs A', 4 => 'Push B', 5 => 'Pull B', 6 => 'Legs B', _ => 'Optional workout'};
-  final name = await prompt(c, 'Workout name', initial: existing?['name'] ?? defaultName);
-  if (name == null || name.trim().isEmpty || !c.mounted) return;
-  if (existing == null) {
-    await s.save('workout_templates', {
-      'name': name.trim(), 'weekday': weekday, 'banner_asset': '',
-      'created': DateTime.now().millisecondsSinceEpoch,
-    });
-    final created = s.rows('workout_templates').where((r) => r['weekday'] == weekday).firstOrNull;
-    if (created != null) {
-      await s.write((t) async {
-        await t.delete('workout_schedule', where: 'weekday=?', whereArgs: [weekday]);
-        await t.insert('workout_schedule', {'weekday': weekday, 'template': created['id'], 'rest': 0});
+Future<RowData?> createWorkoutRoutine(BuildContext c, Store s,
+    {int? assignedWeekday}) async {
+  final name = await prompt(c, 'Routine name');
+  if (name == null || name.trim().isEmpty || !c.mounted) return null;
+  final createdAt = DateTime.now().millisecondsSinceEpoch;
+  await s.save('workout_templates', {
+    'name': name.trim(),
+    'weekday': assignedWeekday,
+    'banner_asset': '',
+    'created': createdAt,
+    'description': '',
+    'muscle_groups': '',
+    'estimated_minutes': 0,
+  });
+  final created = s
+      .rows('workout_templates')
+      .where((r) => r['name'] == name.trim() && r['created'] == createdAt)
+      .lastOrNull;
+  if (created != null && assignedWeekday != null) {
+    await s.write((t) async {
+      await t.delete('workout_schedule',
+          where: 'weekday=?', whereArgs: [assignedWeekday]);
+      await t.insert('workout_schedule', {
+        'weekday': assignedWeekday,
+        'template': created['id'],
+        'rest': 0,
       });
-    }
-  } else {
-    await s.change('workout_templates', existing['id'], {'name': name.trim()});
+    });
   }
+  return created;
 }
 
 Future<void> createExercise(BuildContext c, Store s) async {
   final name = await prompt(c, 'Exercise name');
   if (name == null || name.trim().isEmpty || !c.mounted) return;
-  if (s.rows('exercise_catalog').any((e) => (e['name'] as String).trim().toLowerCase() == name.trim().toLowerCase())) {
+  if (s.rows('exercise_catalog').any((e) =>
+      (e['name'] as String).trim().toLowerCase() ==
+      name.trim().toLowerCase())) {
     message(c, 'That exercise is already in your library.');
     return;
   }
@@ -107,31 +156,50 @@ Future<void> createExercise(BuildContext c, Store s) async {
   if (equipment == null || !c.mounted) return;
   final unit = await choose(c, 'Weight unit', ['kg', 'lb', 'bodyweight']);
   if (unit == null || !c.mounted) return;
-  await s.save('exercise_catalog', {'name': name.trim(), 'equipment': equipment.trim(), 'unit': unit, 'archived': 0});
+  final muscle = await choose(c, 'Muscle group', workoutMuscleGroups);
+  if (muscle == null || !c.mounted) return;
+  await s.save('exercise_catalog', {
+    'name': name.trim(),
+    'equipment': equipment.trim(),
+    'unit': unit,
+    'muscle_group': muscle,
+    'archived': 0,
+  });
 }
 
-Future<int?> _askPositiveInt(BuildContext c, String title, String initial, {int max = 100}) async {
+Future<int?> _askPositiveInt(BuildContext c, String title, String initial,
+    {int max = 100}) async {
   final value = await prompt(c, title, initial: initial);
   if (value == null) return null;
   final parsed = int.tryParse(value);
-  if (parsed == null || parsed < 1 || parsed > max) throw StateError('Enter a value between 1 and $max.');
+  if (parsed == null || parsed < 1 || parsed > max)
+    throw StateError('Enter a value between 1 and $max.');
   return parsed;
 }
 
-Future<void> addExerciseToWorkout(BuildContext c, Store s, RowData template) async {
-  var available = s.rows('exercise_catalog').where((e) => e['archived'] == 0).toList();
+Future<void> addExerciseToWorkout(
+    BuildContext c, Store s, RowData template) async {
+  var available =
+      s.rows('exercise_catalog').where((e) => e['archived'] == 0).toList();
   if (available.isEmpty) {
-    if (await confirm(c, 'Create an exercise first?', 'Add each exercise to your library once, then reuse it in your weekly workouts.') && c.mounted) {
+    if (await confirm(c, 'Create an exercise first?',
+            'Add each exercise to your library once, then reuse it in your weekly workouts.') &&
+        c.mounted) {
       await createExercise(c, s);
-      available = s.rows('exercise_catalog').where((e) => e['archived'] == 0).toList();
+      available =
+          s.rows('exercise_catalog').where((e) => e['archived'] == 0).toList();
     }
   }
   if (available.isEmpty || !c.mounted) return;
-  final labels = available.map((e) => '${e['name']} · ${e['equipment'].toString().isEmpty ? e['unit'] : e['equipment']}').toList();
+  final labels = available
+      .map((e) =>
+          '${e['name']} · ${e['equipment'].toString().isEmpty ? e['unit'] : e['equipment']}')
+      .toList();
   final selected = await choose(c, 'Choose an exercise', labels);
   if (selected == null || !c.mounted) return;
   final exercise = available[labels.indexOf(selected)];
-  if (s.rows('template_exercises').any((r) => r['template'] == template['id'] && r['exercise'] == exercise['id'])) {
+  if (s.rows('template_exercises').any((r) =>
+      r['template'] == template['id'] && r['exercise'] == exercise['id'])) {
     message(c, 'That exercise is already in this workout.');
     return;
   }
@@ -140,48 +208,78 @@ Future<void> addExerciseToWorkout(BuildContext c, Store s, RowData template) asy
   final reps = await _askPositiveInt(c, 'Reps per set', '10');
   if (reps == null || !c.mounted) return;
   final unit = exercise['unit'] as String;
-  final loadText = unit == 'bodyweight' ? '0' : await prompt(c, 'Starting weight ($unit)', initial: '0');
+  final loadText = unit == 'bodyweight'
+      ? '0'
+      : await prompt(c, 'Starting weight ($unit)', initial: '0');
   if (loadText == null || !c.mounted) return;
   final load = unit == 'bodyweight' ? 0 : minor(loadText);
-  if (load == null || load < 0) throw StateError('Enter a valid non-negative weight.');
-  final position = s.rows('template_exercises').where((r) => r['template'] == template['id']).length;
+  if (load == null || load < 0)
+    throw StateError('Enter a valid non-negative weight.');
+  final position = s
+      .rows('template_exercises')
+      .where((r) => r['template'] == template['id'])
+      .length;
   await s.save('template_exercises', {
-    'template': template['id'], 'exercise': exercise['id'], 'position': position,
-    'target_sets': sets, 'target_reps': reps, 'target_load': load,
+    'template': template['id'],
+    'exercise': exercise['id'],
+    'position': position,
+    'target_sets': sets,
+    'target_reps': reps,
+    'target_load': load,
   });
 }
 
 Future<void> editWorkoutExercise(BuildContext c, Store s, RowData plan) async {
-  final exercise = s.rows('exercise_catalog').where((e) => e['id'] == plan['exercise']).firstOrNull;
+  final exercise = s
+      .rows('exercise_catalog')
+      .where((e) => e['id'] == plan['exercise'])
+      .firstOrNull;
   if (exercise == null) return;
-  final sets = await _askPositiveInt(c, 'Sets', '${plan['target_sets']}', max: 20);
+  final sets =
+      await _askPositiveInt(c, 'Sets', '${plan['target_sets']}', max: 20);
   if (sets == null || !c.mounted) return;
-  final reps = await _askPositiveInt(c, 'Reps per set', '${plan['target_reps']}');
+  final reps =
+      await _askPositiveInt(c, 'Reps per set', '${plan['target_reps']}');
   if (reps == null || !c.mounted) return;
   final unit = exercise['unit'] as String;
-  final weight = unit == 'bodyweight' ? 0 : minor(await prompt(c, 'Starting weight ($unit)', initial: decimal(plan['target_load'])) ?? '');
-  if (weight == null || weight < 0) throw StateError('Enter a valid non-negative weight.');
-  await s.change('template_exercises', plan['id'], {'target_sets': sets, 'target_reps': reps, 'target_load': weight});
+  final weight = unit == 'bodyweight'
+      ? 0
+      : minor(await prompt(c, 'Starting weight ($unit)',
+              initial: decimal(plan['target_load'])) ??
+          '');
+  if (weight == null || weight < 0)
+    throw StateError('Enter a valid non-negative weight.');
+  await s.change('template_exercises', plan['id'],
+      {'target_sets': sets, 'target_reps': reps, 'target_load': weight});
 }
 
-Future<void> reorderWorkoutExercises(Store s, List<RowData> rows, int oldIndex, int newIndex) async {
+Future<void> reorderWorkoutExercises(
+    Store s, List<RowData> rows, int oldIndex, int newIndex) async {
   if (newIndex > oldIndex) newIndex--;
-  final reordered = [...rows]..removeAt(oldIndex)..insert(newIndex, rows[oldIndex]);
+  final reordered = [...rows]
+    ..removeAt(oldIndex)
+    ..insert(newIndex, rows[oldIndex]);
   await s.write((t) async {
     for (var i = 0; i < reordered.length; i++) {
-      await t.update('template_exercises', {'position': i}, where: 'id=?', whereArgs: [reordered[i]['id']]);
+      await t.update('template_exercises', {'position': i},
+          where: 'id=?', whereArgs: [reordered[i]['id']]);
     }
   });
 }
 
-Future<void> editWorkoutDetails(BuildContext c, Store s, RowData template) async {
+Future<void> editWorkoutDetails(
+    BuildContext c, Store s, RowData template) async {
   final name = await prompt(c, 'Routine name', initial: template['name']);
   if (name == null || name.trim().isEmpty || !c.mounted) return;
-  final muscles = await prompt(c, 'Target muscle groups', initial: template['muscle_groups']);
+  final muscles = await prompt(c, 'Target muscle groups',
+      initial: template['muscle_groups']);
   if (muscles == null || !c.mounted) return;
-  final description = await prompt(c, 'Description (optional)', initial: template['description']);
+  final description = await prompt(c, 'Description (optional)',
+      initial: template['description']);
   if (description == null || !c.mounted) return;
-  final minutes = await _askPositiveInt(c, 'Estimated duration (minutes)', '${template['estimated_minutes'] == 0 ? 45 : template['estimated_minutes']}', max: 360);
+  final minutes = await _askPositiveInt(c, 'Estimated duration (minutes)',
+      '${template['estimated_minutes'] == 0 ? 45 : template['estimated_minutes']}',
+      max: 360);
   if (minutes == null || !c.mounted) return;
   await s.change('workout_templates', template['id'], {
     'name': name.trim(),
@@ -192,37 +290,63 @@ Future<void> editWorkoutDetails(BuildContext c, Store s, RowData template) async
 }
 
 Future<void> startWorkout(BuildContext c, Store s, RowData template) async {
-  final planned = s.rows('template_exercises').where((r) => r['template'] == template['id']).toList()
+  final planned = s
+      .rows('template_exercises')
+      .where((r) => r['template'] == template['id'])
+      .toList()
     ..sort((a, b) => (a['position'] as int).compareTo(b['position'] as int));
-  if (planned.isEmpty) { message(c, 'Add your exercises and set targets before starting.'); return; }
-  final current = s.rows('workout_sessions').where((r) => r['ended'] == null).firstOrNull;
-  if (current != null) { if (c.mounted) await open<void>(c, WorkoutSessionPage(current['id'])); return; }
+  if (planned.isEmpty) {
+    message(c, 'Add your exercises and set targets before starting.');
+    return;
+  }
+  final current =
+      s.rows('workout_sessions').where((r) => r['ended'] == null).firstOrNull;
+  if (current != null) {
+    if (c.mounted) await open<void>(c, WorkoutSessionPage(current['id']));
+    return;
+  }
   final started = DateTime.now().millisecondsSinceEpoch;
   var sessionId = 0;
   await s.write((t) async {
     sessionId = await t.insert('workout_sessions', {
-      'template': template['id'], 'name': template['name'], 'weekday': template['weekday'],
-      'day': today, 'banner_asset': template['banner_asset'], 'started': started,
+      'template': template['id'],
+      'name': template['name'],
+      'weekday': (template['weekday'] as int?) ?? DateTime.now().weekday,
+      'day': today,
+      'banner_asset': template['banner_asset'],
+      'started': started,
       'active_exercise': planned.first['exercise'],
     });
     for (final plan in planned) {
       final exerciseId = plan['exercise'] as int;
-      await t.insert('workout_session_exercises', {'session': sessionId, 'exercise': exerciseId, 'position': plan['position']});
+      await t.insert('workout_session_exercises', {
+        'session': sessionId,
+        'exercise': exerciseId,
+        'position': plan['position']
+      });
       final prior = await t.rawQuery('''SELECT ws.id FROM workout_sessions ws
         JOIN workout_session_exercises se ON se.session=ws.id
-        WHERE se.exercise=? AND ws.ended IS NOT NULL ORDER BY ws.started DESC LIMIT 1''', [exerciseId]);
+        WHERE se.exercise=? AND ws.ended IS NOT NULL ORDER BY ws.started DESC LIMIT 1''',
+          [exerciseId]);
       List<RowData> oldSets = [];
       if (prior.isNotEmpty) {
-        oldSets = await t.query('workout_sets', where: 'session=? AND exercise=?', whereArgs: [prior.first['id'], exerciseId], orderBy: 'set_no');
+        oldSets = await t.query('workout_sets',
+            where: 'session=? AND exercise=?',
+            whereArgs: [prior.first['id'], exerciseId],
+            orderBy: 'set_no');
       }
       final count = plan['target_sets'] as int;
       for (var i = 0; i < count; i++) {
         final old = i < oldSets.length ? oldSets[i] : null;
         await t.insert('workout_sets', {
-          'session': sessionId, 'exercise': exerciseId, 'set_no': i + 1,
+          'session': sessionId,
+          'exercise': exerciseId,
+          'set_no': i + 1,
           'reps': old?['reps'] ?? plan['target_reps'],
           'load': old?['load'] ?? plan['target_load'],
-          'started_at': i == 0 && exerciseId == planned.first['exercise'] ? started : null,
+          'started_at': i == 0 && exerciseId == planned.first['exercise']
+              ? started
+              : null,
         });
       }
     }
@@ -238,37 +362,61 @@ class GymDashboard extends ConsumerStatefulWidget {
 
 class _GymDashboardState extends ConsumerState<GymDashboard> {
   int section = 0;
+  String exerciseQuery = '';
+  String muscleFilter = 'All';
+  String equipmentFilter = 'All';
 
   @override
   Widget build(BuildContext c) {
     final s = ref.watch(storeProvider);
     final now = DateTime.now();
-    final schedule = s.rows('workout_schedule').where((r) => r['weekday'] == now.weekday).firstOrNull;
+    final schedule = s
+        .rows('workout_schedule')
+        .where((r) => r['weekday'] == now.weekday)
+        .firstOrNull;
     final templateId = schedule?['template'] as int?;
     final workout = templateId == null
         ? null
-        : s.rows('workout_templates').where((r) => r['id'] == templateId).firstOrNull;
-    final active = s.rows('workout_sessions').where((r) => r['ended'] == null).firstOrNull;
+        : s
+            .rows('workout_templates')
+            .where((r) => r['id'] == templateId)
+            .firstOrNull;
+    final active =
+        s.rows('workout_sessions').where((r) => r['ended'] == null).firstOrNull;
 
     Widget workoutSection() {
       final plans = workout == null
           ? <RowData>[]
-          : s.rows('template_exercises').where((r) => r['template'] == workout['id']).toList();
-      final setCount = plans.fold<int>(0, (n, r) => n + (r['target_sets'] as int));
-      final completed = s.rows('workout_sessions').where((r) => r['ended'] != null && r['day'] == today).isNotEmpty;
+          : s
+              .rows('template_exercises')
+              .where((r) => r['template'] == workout['id'])
+              .toList();
+      final setCount =
+          plans.fold<int>(0, (n, r) => n + (r['target_sets'] as int));
+      final completed = s
+          .rows('workout_sessions')
+          .where((r) => r['ended'] != null && r['day'] == today)
+          .isNotEmpty;
       final muscleText = (workout?['muscle_groups'] as String? ?? '').trim();
-      return feed([
+      return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
         panel(c, [
           Row(children: [
             const Icon(Icons.calendar_today_outlined, color: green),
             const SizedBox(width: 8),
-            Expanded(child: Text('${weekdays[now.weekday - 1]} · ${months[now.month - 1]} ${now.day}', style: const TextStyle(fontWeight: FontWeight.w700))),
+            Expanded(
+                child: Text(
+                    '${weekdays[now.weekday - 1]} · ${months[now.month - 1]} ${now.day}',
+                    style: const TextStyle(fontWeight: FontWeight.w700))),
             if (completed) const Icon(Icons.check_circle, color: green),
           ]),
           const SizedBox(height: 12),
           if (schedule?['rest'] == 1)
             Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('Rest day', style: Theme.of(c).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+              Text('Rest day',
+                  style: Theme.of(c)
+                      .textTheme
+                      .headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 8),
               note('Recovery is part of the plan.'),
             ])
@@ -279,268 +427,559 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
                 child: workoutBanner(workout['banner_asset']),
               ),
               const SizedBox(height: 12),
-              Text(workout['name'], style: Theme.of(c).textTheme.headlineSmall?.copyWith(fontWeight: FontWeight.w800)),
+              Text(workout['name'],
+                  style: Theme.of(c)
+                      .textTheme
+                      .headlineSmall
+                      ?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 4),
               Text(muscleText.isEmpty ? 'Custom workout routine' : muscleText),
               const SizedBox(height: 10),
-              Text('$plans.length exercises · ${workout['estimated_minutes'] as int > 0 ? '${workout['estimated_minutes']} min' : '$setCount sets'}'),
+              Text(
+                  '$plans.length exercises · ${workout['estimated_minutes'] as int > 0 ? '${workout['estimated_minutes']} min' : '$setCount sets'}'),
               const SizedBox(height: 12),
-              SizedBox(width: double.infinity, child: FilledButton.icon(
-                onPressed: () => active != null
-                    ? open<void>(c, WorkoutSessionPage(active['id']))
-                    : startWorkout(c, s, workout),
-                icon: Icon(active != null ? Icons.play_circle_outline : Icons.play_arrow),
-                label: Text(active != null ? 'Resume workout' : 'Start workout'),
-              )),
+              SizedBox(
+                  width: double.infinity,
+                  child: FilledButton.icon(
+                    onPressed: () => active != null
+                        ? guard(
+                            c,
+                            () =>
+                                open<void>(c, WorkoutSessionPage(active['id'])))
+                        : guard(c, () => startWorkout(c, s, workout)),
+                    icon: Icon(active != null
+                        ? Icons.play_circle_outline
+                        : Icons.play_arrow),
+                    label: Text(
+                        active != null ? 'Resume workout' : 'Start workout'),
+                  )),
             ])
           else
             Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text('No workout assigned', style: Theme.of(c).textTheme.titleLarge?.copyWith(fontWeight: FontWeight.w800)),
+              Text('No workout assigned for today.',
+                  style: Theme.of(c)
+                      .textTheme
+                      .titleLarge
+                      ?.copyWith(fontWeight: FontWeight.w800)),
               const SizedBox(height: 8),
-              const Text('Assign today’s routine or start an unscheduled workout.'),
+              const Text(
+                  'Create a routine, assign one to today, or browse exercises to get started.'),
               const SizedBox(height: 12),
-              Row(children: [
-                Expanded(child: OutlinedButton.icon(onPressed: () => open<void>(c, const WorkoutSchedulePage()), icon: const Icon(Icons.add), label: const Text('Assign workout'))),
-                if (s.rows('workout_templates').isNotEmpty) const SizedBox(width: 8),
-                if (s.rows('workout_templates').isNotEmpty)
-                  Expanded(child: FilledButton.tonal(onPressed: () => _startUnscheduled(c, s), child: const Text('Start unscheduled'))),
+              Wrap(spacing: 8, runSpacing: 4, children: [
+                FilledButton.icon(
+                  onPressed: () => guard(c, () async {
+                    final created = await createWorkoutRoutine(c, s);
+                    if (created != null && c.mounted) {
+                      await open<void>(c, WorkoutPlanPage(created['id']));
+                    }
+                  }),
+                  icon: const Icon(Icons.add),
+                  label: const Text('Create Workout Routine'),
+                ),
+                OutlinedButton.icon(
+                  onPressed: () => open<void>(c, const WorkoutSchedulePage()),
+                  icon: const Icon(Icons.calendar_month_outlined),
+                  label: const Text('Assign Workout'),
+                ),
+                TextButton.icon(
+                  onPressed: () => setState(() => section = 1),
+                  icon: const Icon(Icons.search),
+                  label: const Text('Browse Exercises'),
+                ),
               ]),
             ]),
         ]),
         panel(c, [
-          heading('This week’s plan', action: link('Schedule', () => open<void>(c, const WorkoutSchedulePage()))),
-          for (var day = 1; day <= 7; day++) Builder(builder: (_) {
-            final row = s.rows('workout_schedule').where((r) => r['weekday'] == day).firstOrNull;
-            final routine = row == null || row['template'] == null
-                ? null
-                : s.rows('workout_templates').where((r) => r['id'] == row['template']).firstOrNull;
-            final rest = row?['rest'] == 1;
-            final isToday = day == now.weekday;
-            final done = s.rows('workout_sessions').where((r) => r['ended'] != null && r['weekday'] == day).isNotEmpty;
-            return ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: CircleAvatar(
-                backgroundColor: isToday ? green : Theme.of(c).colorScheme.surfaceContainerHighest,
-                foregroundColor: isToday ? Colors.white : null,
-                child: Text(workoutDayName(day).substring(0, 3)),
-              ),
-              title: Text(rest ? 'Rest' : routine?['name'] ?? 'Not assigned', style: TextStyle(fontWeight: isToday ? FontWeight.w800 : FontWeight.w600)),
-              trailing: done ? const Icon(Icons.check_circle, color: green) : isToday ? const Icon(Icons.today, color: green) : null,
-              onTap: () => open<void>(c, const WorkoutSchedulePage()),
-            );
-          }),
+          heading('This week’s plan',
+              action: link('Schedule',
+                  () => open<void>(c, const WorkoutSchedulePage()))),
+          for (var day = 1; day <= 7; day++)
+            Builder(builder: (_) {
+              final row = s
+                  .rows('workout_schedule')
+                  .where((r) => r['weekday'] == day)
+                  .firstOrNull;
+              final routine = row == null || row['template'] == null
+                  ? null
+                  : s
+                      .rows('workout_templates')
+                      .where((r) => r['id'] == row['template'])
+                      .firstOrNull;
+              final rest = row?['rest'] == 1;
+              final isToday = day == now.weekday;
+              final weekStart = DateTime(now.year, now.month, now.day)
+                  .subtract(Duration(days: now.weekday - 1));
+              final dayKeyForWeek =
+                  dayKey(weekStart.add(Duration(days: day - 1)));
+              final done = s
+                  .rows('workout_sessions')
+                  .any((r) => r['ended'] != null && r['day'] == dayKeyForWeek);
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: CircleAvatar(
+                  backgroundColor: isToday
+                      ? green
+                      : Theme.of(c).colorScheme.surfaceContainerHighest,
+                  foregroundColor: isToday ? Colors.white : null,
+                  child: Text(workoutDayName(day).substring(0, 3)),
+                ),
+                title: Text(rest ? 'Rest' : routine?['name'] ?? 'Not assigned',
+                    style: TextStyle(
+                        fontWeight:
+                            isToday ? FontWeight.w800 : FontWeight.w600)),
+                trailing: done
+                    ? const Icon(Icons.check_circle, color: green)
+                    : isToday
+                        ? const Icon(Icons.today, color: green)
+                        : null,
+                onTap: () => open<void>(c, const WorkoutSchedulePage()),
+              );
+            }),
         ]),
       ]);
     }
 
-    final exercises = s.rows('exercise_catalog').where((r) => r['archived'] == 0).toList();
-    final history = s.rows('workout_sessions').where((r) => r['ended'] != null).toList()
+    final exercises =
+        s.rows('exercise_catalog').where((r) => r['archived'] == 0).toList();
+    final muscleGroups = exercises
+        .map((e) => e['muscle_group'] as String? ?? 'General')
+        .where((m) => m != 'General')
+        .toSet()
+        .toList()
+      ..sort();
+    final equipmentGroups = exercises
+        .map((e) => (e['equipment'] as String? ?? '').trim())
+        .where((v) => v.isNotEmpty)
+        .toSet()
+        .toList()
+      ..sort();
+    final muscleFilters = ['All', ...muscleGroups];
+    final equipmentFilters = ['All', ...equipmentGroups];
+    final visibleExercises = exercises.where((e) {
+      final name = (e['name'] as String).toLowerCase();
+      final equipment = (e['equipment'] as String? ?? '').trim();
+      final muscle = e['muscle_group'] as String? ?? 'General';
+      return name.contains(exerciseQuery.toLowerCase()) &&
+          (muscleFilter == 'All' || muscle == muscleFilter) &&
+          (equipmentFilter == 'All' || equipment == equipmentFilter);
+    }).toList();
+    final history = s
+        .rows('workout_sessions')
+        .where((r) => r['ended'] != null)
+        .toList()
       ..sort((a, b) => (b['ended'] as int).compareTo(a['ended'] as int));
 
     return feed([
       Padding(
         padding: const EdgeInsets.only(bottom: 12),
-        child: SegmentedButton<int>(
-          segments: const [
-            ButtonSegment(value: 0, label: Text('Workout')),
-            ButtonSegment(value: 1, label: Text('Exercises')),
-            ButtonSegment(value: 2, label: Text('History')),
-            ButtonSegment(value: 3, label: Text('Progress')),
-          ],
-          selected: {section},
-          showSelectedIcon: false,
-          onSelectionChanged: (v) => setState(() => section = v.first),
+        child: SingleChildScrollView(
+          scrollDirection: Axis.horizontal,
+          child: SegmentedButton<int>(
+            segments: const [
+              ButtonSegment(value: 0, label: Text('Workout')),
+              ButtonSegment(value: 1, label: Text('Exercises')),
+              ButtonSegment(value: 2, label: Text('History')),
+              ButtonSegment(value: 3, label: Text('Progress')),
+            ],
+            selected: {section},
+            showSelectedIcon: false,
+            onSelectionChanged: (v) => setState(() => section = v.first),
+          ),
         ),
       ),
       if (section == 0) workoutSection(),
-      if (section == 1) panel(c, [
-        heading('Exercise library', action: FilledButton.tonalIcon(onPressed: () => createExercise(c, s), icon: const Icon(Icons.add), label: const Text('Add'))),
-        if (exercises.isEmpty) note('Add exercises once, then reuse them in your routines.'),
-        for (final e in exercises) ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const CircleAvatar(child: Icon(Icons.fitness_center, size: 18)),
-          title: Text(e['name']),
-          subtitle: Text('${e['equipment'].toString().isEmpty ? 'Exercise' : e['equipment']} · ${e['unit']}'),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => open<void>(c, ExerciseProgress(e['id'])),
-        ),
-      ]),
-      if (section == 2) panel(c, [
-        heading('Workout history'),
-        if (history.isEmpty) note('Completed workouts will appear here.'),
-        for (final session in history.take(30)) Builder(builder: (_) {
-          final sets = s.rows('workout_sets').where((r) => r['session'] == session['id']).toList();
-          final elapsed = (((session['ended'] as int) - (session['started'] as int)) ~/ 60000).clamp(0, 10080);
-          return ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: const CircleAvatar(backgroundColor: Color(0x2216a34a), foregroundColor: green, child: Icon(Icons.check)),
-            title: Text(session['name']),
-            subtitle: Text('${session['day']} · ${sets.length} sets · $elapsed min'),
-          );
-        }),
-      ]),
-      if (section == 3) panel(c, [
-        heading('Exercise progress'),
-        if (exercises.isEmpty) note('Progress appears after you complete sets.'),
-        for (final e in exercises) ListTile(
-          contentPadding: EdgeInsets.zero,
-          leading: const CircleAvatar(child: Icon(Icons.show_chart, size: 18)),
-          title: Text(e['name']),
-          trailing: const Icon(Icons.chevron_right),
-          onTap: () => open<void>(c, ExerciseProgress(e['id'])),
-        ),
-      ]),
+      if (section == 1)
+        panel(c, [
+          Text('Exercise library',
+              style:
+                  const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
+          const SizedBox(height: 8),
+          Align(
+            alignment: Alignment.centerLeft,
+            child: FilledButton.tonalIcon(
+                onPressed: () => guard(c, () => createExercise(c, s)),
+                icon: const Icon(Icons.add),
+                label: const Text('Create custom exercise')),
+          ),
+          TextField(
+            decoration: const InputDecoration(
+              hintText: 'Search exercises...',
+              prefixIcon: Icon(Icons.search),
+            ),
+            onChanged: (value) => setState(() => exerciseQuery = value.trim()),
+          ),
+          const SizedBox(height: 8),
+          filters(muscleFilters, muscleFilter,
+              (v) => setState(() => muscleFilter = v)),
+          filters(equipmentFilters, equipmentFilter,
+              (v) => setState(() => equipmentFilter = v)),
+          if (exercises.isEmpty)
+            note(
+                'No exercises are available yet. Create a custom exercise to get started.'),
+          if (exercises.isNotEmpty && visibleExercises.isEmpty)
+            note('No exercises match these filters.'),
+          for (final e in visibleExercises)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const CircleAvatar(
+                  child: Icon(Icons.fitness_center, size: 18)),
+              title: Text(e['name']),
+              subtitle: Text(
+                  '${e['muscle_group'] ?? 'General'} · ${e['equipment'].toString().isEmpty ? 'Exercise' : e['equipment']}'),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => open<void>(c, ExerciseProgress(e['id'])),
+            ),
+        ]),
+      if (section == 2)
+        panel(c, [
+          heading('Workout history'),
+          if (history.isEmpty) note('Completed workouts will appear here.'),
+          for (final session in history.take(30))
+            Builder(builder: (_) {
+              final sets = s
+                  .rows('workout_sets')
+                  .where((r) => r['session'] == session['id'])
+                  .toList();
+              final elapsed =
+                  (((session['ended'] as int) - (session['started'] as int)) ~/
+                          60000)
+                      .clamp(0, 10080);
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: const CircleAvatar(
+                    backgroundColor: Color(0x2216a34a),
+                    foregroundColor: green,
+                    child: Icon(Icons.check)),
+                title: Text(session['name']),
+                subtitle: Text(
+                    '${session['day']} · ${sets.length} sets · $elapsed min'),
+              );
+            }),
+        ]),
+      if (section == 3)
+        panel(c, [
+          heading('Exercise progress'),
+          if (exercises.isEmpty)
+            note('Progress appears after you complete sets.'),
+          for (final e in exercises)
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading:
+                  const CircleAvatar(child: Icon(Icons.show_chart, size: 18)),
+              title: Text(e['name']),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: () => open<void>(c, ExerciseProgress(e['id'])),
+            ),
+        ]),
     ]);
-  }
-
-  Future<void> _startUnscheduled(BuildContext c, Store s) async {
-    final templates = s.rows('workout_templates');
-    if (templates.isEmpty) {
-      message(c, 'Create a workout routine first.');
-      return;
-    }
-    final labels = templates.map((r) => r['name'] as String).toList();
-    final selected = await choose(c, 'Choose a workout', labels);
-    if (selected == null || !c.mounted) return;
-    await startWorkout(c, s, templates[labels.indexOf(selected)]);
   }
 }
 
 class WorkoutSchedulePage extends ConsumerWidget {
   const WorkoutSchedulePage({super.key});
-  @override Widget build(BuildContext c, WidgetRef ref) {
+  @override
+  Widget build(BuildContext c, WidgetRef ref) {
     final s = ref.watch(storeProvider);
-    return screen('Workout schedule', feed([
-      panel(c, [heading('Your weekly workouts'), note('Set up each training day once. XTrack selects today’s routine automatically.'),
-        for (var day = 1; day <= 7; day++) Builder(builder: (_) {
-          final schedule = s.rows('workout_schedule').where((r) => r['weekday'] == day).firstOrNull;
-          final template = schedule == null || schedule['template'] == null
-              ? null
-              : s.rows('workout_templates').where((r) => r['id'] == schedule['template']).firstOrNull;
-          final count = template == null ? 0 : s.rows('template_exercises').where((r) => r['template'] == template['id']).length;
-          return ListTile(
-            contentPadding: EdgeInsets.zero,
-            leading: CircleAvatar(backgroundColor: day == DateTime.now().weekday ? green.withAlpha(22) : null, foregroundColor: day == DateTime.now().weekday ? green : null, child: Text(workoutDayName(day).substring(0, 3))),
-            title: Text(schedule?['rest'] == 1 ? 'Rest' : template?['name'] ?? 'No workout assigned'),
-            subtitle: Text(schedule?['rest'] == 1 ? 'Recovery day' : template == null ? 'Tap to assign a routine' : '$count ${count == 1 ? 'exercise' : 'exercises'}'),
-            trailing: const Icon(Icons.chevron_right),
-            onTap: () async {
-              final routines = s.rows('workout_templates').toList();
-              final options = <String>['Rest', 'Create new routine', ...routines.map((r) => r['name'] as String)];
-              final choice = await choose(c, 'Assign ${workoutDayName(day)}', options);
-              if (choice == null || !c.mounted) return;
-              if (choice == 'Rest') {
-                await s.write((t) async {
-                  await t.delete('workout_schedule', where: 'weekday=?', whereArgs: [day]);
-                  await t.insert('workout_schedule', {'weekday': day, 'template': null, 'rest': 1});
-                });
-              } else if (choice == 'Create new routine') {
-                await setupWorkoutDay(c, s, day);
-                final created = s.rows('workout_templates').where((r) => r['weekday'] == day).lastOrNull;
-                if (created != null && c.mounted) await open<void>(c, WorkoutPlanPage(created['id']));
-              } else {
-                final selected = routines.firstWhere((r) => r['name'] == choice);
-                await s.write((t) async {
-                  await t.delete('workout_schedule', where: 'weekday=?', whereArgs: [day]);
-                  await t.insert('workout_schedule', {'weekday': day, 'template': selected['id'], 'rest': 0});
-                });
-              }
-            },
-          );
-        }),
-      ]),
-      panel(c, [heading('Exercise library', action: FilledButton.tonalIcon(onPressed: () => createExercise(c, s), icon: const Icon(Icons.add), label: const Text('Add'))),
-        if (s.rows('exercise_catalog').isEmpty) note('Add your exercises once, then select them in any day’s routine.'),
-        for (final e in s.rows('exercise_catalog').where((e) => e['archived'] == 0)) ListTile(contentPadding: EdgeInsets.zero, leading: const Icon(Icons.fitness_center, color: green), title: Text(e['name']), subtitle: Text('${e['equipment'].isEmpty ? 'Exercise' : e['equipment']} · ${e['unit']}'), trailing: IconButton(tooltip: 'Progress', icon: const Icon(Icons.show_chart), onPressed: () => open<void>(c, ExerciseProgress(e['id'])))),
-      ]),
-    ]));
+    return screen(
+        'Workout schedule',
+        feed([
+          panel(c, [
+            heading('Your weekly workouts'),
+            note(
+                'Set up each training day once. XTrack selects today’s routine automatically.'),
+            for (var day = 1; day <= 7; day++)
+              Builder(builder: (_) {
+                final schedule = s
+                    .rows('workout_schedule')
+                    .where((r) => r['weekday'] == day)
+                    .firstOrNull;
+                final template =
+                    schedule == null || schedule['template'] == null
+                        ? null
+                        : s
+                            .rows('workout_templates')
+                            .where((r) => r['id'] == schedule['template'])
+                            .firstOrNull;
+                final count = template == null
+                    ? 0
+                    : s
+                        .rows('template_exercises')
+                        .where((r) => r['template'] == template['id'])
+                        .length;
+                return ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: CircleAvatar(
+                      backgroundColor: day == DateTime.now().weekday
+                          ? green.withAlpha(22)
+                          : null,
+                      foregroundColor:
+                          day == DateTime.now().weekday ? green : null,
+                      child: Text(workoutDayName(day).substring(0, 3))),
+                  title: Text(schedule?['rest'] == 1
+                      ? 'Rest'
+                      : template?['name'] ?? 'No workout assigned'),
+                  subtitle: Text(schedule?['rest'] == 1
+                      ? 'Recovery day'
+                      : template == null
+                          ? 'Tap to assign a routine'
+                          : '$count ${count == 1 ? 'exercise' : 'exercises'}'),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () async {
+                    final routines = s.rows('workout_templates').toList();
+                    String label(RowData r) => '${r['name']} (#${r['id']})';
+                    final options = <String>[
+                      'Rest',
+                      'Create new routine',
+                      ...routines.map(label)
+                    ];
+                    final choice = await choose(
+                        c, 'Assign ${workoutDayName(day)}', options);
+                    if (choice == null || !c.mounted) return;
+                    if (choice == 'Rest') {
+                      await s.write((t) async {
+                        await t.delete('workout_schedule',
+                            where: 'weekday=?', whereArgs: [day]);
+                        await t.insert('workout_schedule',
+                            {'weekday': day, 'template': null, 'rest': 1});
+                      });
+                    } else if (choice == 'Create new routine') {
+                      final created = await createWorkoutRoutine(c, s,
+                          assignedWeekday: day);
+                      if (created != null && c.mounted)
+                        await open<void>(c, WorkoutPlanPage(created['id']));
+                    } else {
+                      final selected =
+                          routines.firstWhere((r) => label(r) == choice);
+                      await s.write((t) async {
+                        await t.delete('workout_schedule',
+                            where: 'weekday=?', whereArgs: [day]);
+                        await t.insert('workout_schedule', {
+                          'weekday': day,
+                          'template': selected['id'],
+                          'rest': 0
+                        });
+                      });
+                    }
+                  },
+                );
+              }),
+          ]),
+          panel(c, [
+            heading('Exercise library',
+                action: FilledButton.tonalIcon(
+                    onPressed: () => createExercise(c, s),
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add'))),
+            if (s.rows('exercise_catalog').isEmpty)
+              note(
+                  'Add your exercises once, then select them in any day’s routine.'),
+            for (final e
+                in s.rows('exercise_catalog').where((e) => e['archived'] == 0))
+              ListTile(
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.fitness_center, color: green),
+                  title: Text(e['name']),
+                  subtitle: Text(
+                      '${e['equipment'].isEmpty ? 'Exercise' : e['equipment']} · ${e['unit']}'),
+                  trailing: IconButton(
+                      tooltip: 'Progress',
+                      icon: const Icon(Icons.show_chart),
+                      onPressed: () =>
+                          open<void>(c, ExerciseProgress(e['id'])))),
+          ]),
+        ]));
   }
 }
 
 class WorkoutPlanPage extends ConsumerWidget {
   const WorkoutPlanPage(this.templateId, {super.key});
   final int templateId;
-  @override Widget build(BuildContext c, WidgetRef ref) {
+  @override
+  Widget build(BuildContext c, WidgetRef ref) {
     final s = ref.watch(storeProvider);
-    final template = s.rows('workout_templates').where((r) => r['id'] == templateId).firstOrNull;
-    if (template == null) return screen('Workout', feed([note('This workout was removed.')]));
-    final items = s.rows('template_exercises').where((r) => r['template'] == templateId).toList()..sort((a, b) => (a['position'] as int).compareTo(b['position'] as int));
-    final active = s.rows('workout_sessions').where((r) => r['template'] == templateId && r['ended'] == null).firstOrNull;
-    final totalSets = items.fold<int>(0, (n, r) => n + (r['target_sets'] as int));
-    return screen(template['name'], feed([
-      panel(c, [
-        GestureDetector(onTap: () => openWorkoutImage(c, template['banner_asset']), child: Stack(alignment: Alignment.bottomRight, children: [
-          workoutBanner(template['banner_asset']),
-          Padding(padding: const EdgeInsets.all(8), child: PopupMenuButton<String>(
-            tooltip: 'Routine image',
-            onSelected: (v) async {
-              if (v == 'replace') {
-                final image = await pickWorkoutBanner(c);
-                if (image != null) await s.change('workout_templates', templateId, {'banner_asset': image});
-              } else if (v == 'camera') {
-                final image = await takeWorkoutBanner(c);
-                if (image != null) await s.change('workout_templates', templateId, {'banner_asset': image});
-              } else if (v == 'remove') {
-                await s.change('workout_templates', templateId, {'banner_asset': ''});
-              } else if (v == 'open') {
-                if (c.mounted) await openWorkoutImage(c, template['banner_asset']);
-              }
-            },
-            itemBuilder: (_) => [
-              const PopupMenuItem(value: 'open', child: Text('Open fullscreen')),
-              const PopupMenuItem(value: 'replace', child: Text('Replace image')),
-              const PopupMenuItem(value: 'camera', child: Text('Take photo')),
-              const PopupMenuItem(value: 'remove', child: Text('Remove image')),
+    final template = s
+        .rows('workout_templates')
+        .where((r) => r['id'] == templateId)
+        .firstOrNull;
+    if (template == null)
+      return screen('Workout', feed([note('This workout was removed.')]));
+    final items = s
+        .rows('template_exercises')
+        .where((r) => r['template'] == templateId)
+        .toList()
+      ..sort((a, b) => (a['position'] as int).compareTo(b['position'] as int));
+    final active = s
+        .rows('workout_sessions')
+        .where((r) => r['template'] == templateId && r['ended'] == null)
+        .firstOrNull;
+    final totalSets =
+        items.fold<int>(0, (n, r) => n + (r['target_sets'] as int));
+    return screen(
+        template['name'],
+        feed([
+          panel(c, [
+            GestureDetector(
+                onTap: () => openWorkoutImage(c, template['banner_asset']),
+                child: Stack(alignment: Alignment.bottomRight, children: [
+                  workoutBanner(template['banner_asset']),
+                  Padding(
+                      padding: const EdgeInsets.all(8),
+                      child: PopupMenuButton<String>(
+                        tooltip: 'Routine image',
+                        onSelected: (v) async {
+                          if (v == 'replace') {
+                            final image = await pickWorkoutBanner(c);
+                            if (image != null)
+                              await s.change('workout_templates', templateId,
+                                  {'banner_asset': image});
+                          } else if (v == 'camera') {
+                            final image = await takeWorkoutBanner(c);
+                            if (image != null)
+                              await s.change('workout_templates', templateId,
+                                  {'banner_asset': image});
+                          } else if (v == 'remove') {
+                            await s.change('workout_templates', templateId,
+                                {'banner_asset': ''});
+                          } else if (v == 'open') {
+                            if (c.mounted)
+                              await openWorkoutImage(
+                                  c, template['banner_asset']);
+                          }
+                        },
+                        itemBuilder: (_) => [
+                          const PopupMenuItem(
+                              value: 'open', child: Text('Open fullscreen')),
+                          const PopupMenuItem(
+                              value: 'replace', child: Text('Replace image')),
+                          const PopupMenuItem(
+                              value: 'camera', child: Text('Take photo')),
+                          const PopupMenuItem(
+                              value: 'remove', child: Text('Remove image')),
+                        ],
+                        child: Container(
+                          padding: const EdgeInsets.symmetric(
+                              horizontal: 10, vertical: 8),
+                          decoration: BoxDecoration(
+                              color: Theme.of(c)
+                                  .colorScheme
+                                  .surface
+                                  .withAlpha(230),
+                              borderRadius: BorderRadius.circular(10)),
+                          child: const Row(
+                              mainAxisSize: MainAxisSize.min,
+                              children: [
+                                Icon(Icons.upload_file_outlined, size: 18),
+                                SizedBox(width: 6),
+                                Text('Image')
+                              ]),
+                        ),
+                      )),
+                ])),
+            const SizedBox(height: 12),
+            Text(
+                template['muscle_groups'].toString().trim().isEmpty
+                    ? 'Custom workout routine'
+                    : template['muscle_groups'],
+                style: const TextStyle(fontWeight: FontWeight.w700)),
+            if (template['description'].toString().trim().isNotEmpty) ...[
+              const SizedBox(height: 4),
+              Text(template['description'])
             ],
-            child: Container(
-              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-              decoration: BoxDecoration(color: Theme.of(c).colorScheme.surface.withAlpha(230), borderRadius: BorderRadius.circular(10)),
-              child: const Row(mainAxisSize: MainAxisSize.min, children: [Icon(Icons.upload_file_outlined, size: 18), SizedBox(width: 6), Text('Image')]),
+            const SizedBox(height: 8),
+            note(
+                '${items.length} ${items.length == 1 ? 'exercise' : 'exercises'} · $totalSets sets · ${template['estimated_minutes'] as int > 0 ? '${template['estimated_minutes']} min' : 'duration not set'}'),
+            const SizedBox(height: 8),
+            OutlinedButton.icon(
+                onPressed: () =>
+                    guard(c, () => editWorkoutDetails(c, s, template)),
+                icon: const Icon(Icons.edit_outlined),
+                label: const Text('Edit routine details')),
+            FilledButton.icon(
+                onPressed: items.isEmpty
+                    ? null
+                    : () => guard(c, () => startWorkout(c, s, template)),
+                icon: Icon(active == null
+                    ? Icons.play_arrow
+                    : Icons.play_circle_outline),
+                label: Text(
+                    active == null ? 'Start workout' : 'Continue workout')),
+          ]),
+          panel(c, [
+            heading('Exercise plan',
+                action: FilledButton.tonalIcon(
+                    onPressed: () => addExerciseToWorkout(c, s, template),
+                    icon: const Icon(Icons.add),
+                    label: const Text('Add exercise'))),
+            if (items.isEmpty)
+              note(
+                  'Add your exercises and choose sets, reps, and starting weights.'),
+            ReorderableListView.builder(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              itemCount: items.length,
+              onReorder: (a, b) =>
+                  guard(c, () => reorderWorkoutExercises(s, items, a, b)),
+              itemBuilder: (ctx, i) {
+                final plan = items[i];
+                final ex = s
+                    .rows('exercise_catalog')
+                    .where((e) => e['id'] == plan['exercise'])
+                    .firstOrNull;
+                if (ex == null)
+                  return const SizedBox.shrink(key: ValueKey('missing'));
+                final load = ex['unit'] == 'bodyweight'
+                    ? 'Bodyweight'
+                    : '${decimal(plan['target_load'])} ${ex['unit']}';
+                return ListTile(
+                  key: ValueKey(plan['id']),
+                  contentPadding: EdgeInsets.zero,
+                  leading: const Icon(Icons.drag_handle),
+                  title: Text(ex['name']),
+                  subtitle: Text(
+                      '${plan['target_sets']} sets × ${plan['target_reps']} reps · $load'),
+                  trailing: PopupMenuButton<String>(
+                      onSelected: (v) {
+                        if (v == 'edit')
+                          guard(c, () => editWorkoutExercise(c, s, plan));
+                        if (v == 'remove')
+                          guard(c,
+                              () => s.remove('template_exercises', plan['id']));
+                      },
+                      itemBuilder: (_) => const [
+                            PopupMenuItem(
+                                value: 'edit',
+                                child: Text('Edit sets, reps and weight')),
+                            PopupMenuItem(
+                                value: 'remove', child: Text('Remove exercise'))
+                          ]),
+                );
+              },
             ),
-          )),
-        ])),
-        const SizedBox(height: 12),
-        Text(template['muscle_groups'].toString().trim().isEmpty ? 'Custom workout routine' : template['muscle_groups'], style: const TextStyle(fontWeight: FontWeight.w700)),
-        if (template['description'].toString().trim().isNotEmpty) ...[const SizedBox(height: 4), Text(template['description'])],
-        const SizedBox(height: 8),
-        note('${items.length} ${items.length == 1 ? 'exercise' : 'exercises'} · $totalSets sets · ${template['estimated_minutes'] as int > 0 ? '${template['estimated_minutes']} min' : 'duration not set'}'),
-        const SizedBox(height: 8),
-        OutlinedButton.icon(onPressed: () => guard(c, () => editWorkoutDetails(c, s, template)), icon: const Icon(Icons.edit_outlined), label: const Text('Edit routine details')),
-        FilledButton.icon(onPressed: items.isEmpty ? null : () => startWorkout(c, s, template), icon: Icon(active == null ? Icons.play_arrow : Icons.play_circle_outline), label: Text(active == null ? 'Start workout' : 'Continue workout')),
-      ]),
-      panel(c, [heading('Exercise plan', action: FilledButton.tonalIcon(onPressed: () => addExerciseToWorkout(c, s, template), icon: const Icon(Icons.add), label: const Text('Add exercise'))),
-        if (items.isEmpty) note('Add your exercises and choose sets, reps, and starting weights.'),
-        ReorderableListView.builder(
-          shrinkWrap: true, physics: const NeverScrollableScrollPhysics(), itemCount: items.length,
-          onReorder: (a, b) => guard(c, () => reorderWorkoutExercises(s, items, a, b)),
-          itemBuilder: (ctx, i) {
-            final plan = items[i];
-            final ex = s.rows('exercise_catalog').where((e) => e['id'] == plan['exercise']).firstOrNull;
-            if (ex == null) return const SizedBox.shrink(key: ValueKey('missing'));
-            final load = ex['unit'] == 'bodyweight' ? 'Bodyweight' : '${decimal(plan['target_load'])} ${ex['unit']}';
-            return ListTile(
-              key: ValueKey(plan['id']), contentPadding: EdgeInsets.zero,
-              leading: const Icon(Icons.drag_handle), title: Text(ex['name']),
-              subtitle: Text('${plan['target_sets']} sets × ${plan['target_reps']} reps · $load'),
-              trailing: PopupMenuButton<String>(onSelected: (v) { if (v == 'edit') guard(c, () => editWorkoutExercise(c, s, plan)); if (v == 'remove') guard(c, () => s.remove('template_exercises', plan['id'])); }, itemBuilder: (_) => const [PopupMenuItem(value: 'edit', child: Text('Edit sets, reps and weight')), PopupMenuItem(value: 'remove', child: Text('Remove exercise'))]),
-            );
-          },
-        ),
-      ]),
-      if (active != null) panel(c, [heading('Workout in progress'), FilledButton.tonal(onPressed: () => open<void>(c, WorkoutSessionPage(active['id'])), child: const Text('Continue workout'))]),
-    ]));
+          ]),
+          if (active != null)
+            panel(c, [
+              heading('Workout in progress'),
+              FilledButton.tonal(
+                  onPressed: () =>
+                      open<void>(c, WorkoutSessionPage(active['id'])),
+                  child: const Text('Continue workout'))
+            ]),
+        ]));
   }
 }
 
 String _durationText(int seconds) {
   final h = seconds ~/ 3600, m = (seconds % 3600) ~/ 60, s = seconds % 60;
-  return h > 0 ? '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}' : '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
+  return h > 0
+      ? '${h.toString().padLeft(2, '0')}:${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}'
+      : '${m.toString().padLeft(2, '0')}:${s.toString().padLeft(2, '0')}';
 }
 
 class WorkoutSessionPage extends ConsumerStatefulWidget {
   const WorkoutSessionPage(this.sessionId, {super.key});
   final int sessionId;
-  @override ConsumerState<WorkoutSessionPage> createState() => _WorkoutSessionState();
+  @override
+  ConsumerState<WorkoutSessionPage> createState() => _WorkoutSessionState();
 }
 
 class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
@@ -548,14 +987,46 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
   final reps = <int, TextEditingController>{};
   final loads = <int, TextEditingController>{};
   bool busy = false;
-  @override void initState() { super.initState(); ticker = Timer.periodic(const Duration(seconds: 1), (_) { if (mounted) setState(() {}); }); }
-  @override void dispose() { ticker?.cancel(); for (final c in reps.values) { c.dispose(); } for (final c in loads.values) { c.dispose(); } super.dispose(); }
+  bool restCompletionPending = false;
+  @override
+  void initState() {
+    super.initState();
+    ticker = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) return;
+      setState(() {});
+      final s = ref.read(storeProvider);
+      final session = s
+          .rows('workout_sessions')
+          .where((r) => r['id'] == widget.sessionId)
+          .firstOrNull;
+      final restUntil = session?['rest_until'] as int?;
+      if (session != null &&
+          restUntil != null &&
+          restUntil <= DateTime.now().millisecondsSinceEpoch &&
+          !restCompletionPending) {
+        unawaited(guard(context, () => _finishRest(s, session)));
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    ticker?.cancel();
+    for (final c in reps.values) {
+      c.dispose();
+    }
+    for (final c in loads.values) {
+      c.dispose();
+    }
+    super.dispose();
+  }
 
   void hydrate(Iterable<RowData> rows) {
     for (final r in rows) {
       final id = r['id'] as int;
       reps.putIfAbsent(id, () => TextEditingController(text: '${r['reps']}'));
-      loads.putIfAbsent(id, () => TextEditingController(text: decimal(r['load'])));
+      loads.putIfAbsent(
+          id, () => TextEditingController(text: decimal(r['load'])));
     }
   }
 
@@ -565,177 +1036,618 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
       final id = row['id'] as int;
       final rep = int.tryParse(reps[id]?.text ?? '');
       final load = minor(loads[id]?.text ?? '');
-      if (rep == null || rep < 1 || load == null || load < 0) { message(context, 'Enter valid reps and a non-negative weight for every unfinished set.'); return false; }
+      if (rep == null || rep < 1 || load == null || load < 0) {
+        message(context,
+            'Enter valid reps and a non-negative weight for every unfinished set.');
+        return false;
+      }
       values[id] = (reps: rep, load: load);
     }
-    await s.write((t) async { for (final e in values.entries) { await t.update('workout_sets', {'reps': e.value.reps, 'load': e.value.load}, where: 'id=?', whereArgs: [e.key]); } });
+    await s.write((t) async {
+      for (final e in values.entries) {
+        await t.update(
+            'workout_sets', {'reps': e.value.reps, 'load': e.value.load},
+            where: 'id=?', whereArgs: [e.key]);
+      }
+    });
     return true;
   }
 
-  Future<void> _selectExercise(Store s, RowData session, List<RowData> allSets, int exerciseId) async {
+  Future<void> _finishRest(Store s, RowData session) async {
+    if (restCompletionPending) return;
+    restCompletionPending = true;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    final exerciseId = session['active_exercise'] as int?;
+    try {
+      await s.write((t) async {
+        if (exerciseId != null) {
+          final next = await t.query(
+            'workout_sets',
+            where: 'session=? AND exercise=? AND completed_at IS NULL',
+            whereArgs: [widget.sessionId, exerciseId],
+            orderBy: 'set_no',
+            limit: 1,
+          );
+          if (next.isNotEmpty && next.first['started_at'] == null) {
+            await t.update(
+              'workout_sets',
+              {'started_at': now},
+              where: 'id=?',
+              whereArgs: [next.first['id']],
+            );
+          }
+        }
+        await t.update(
+          'workout_sessions',
+          {'rest_until': null},
+          where: 'id=?',
+          whereArgs: [widget.sessionId],
+        );
+      });
+    } finally {
+      restCompletionPending = false;
+    }
+  }
+
+  Future<void> _selectExercise(
+      Store s, RowData session, List<RowData> allSets, int exerciseId) async {
     if (session['active_exercise'] == exerciseId) return;
+    if (session['rest_until'] != null) {
+      await _finishRest(s, session);
+      if (!mounted) return;
+    }
     if (!await _saveInputs(s, allSets) || !mounted) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     await s.write((t) async {
       final activeId = session['active_exercise'] as int?;
       if (activeId != null) {
-        final running = allSets.where((r) => r['exercise'] == activeId && r['completed_at'] == null && r['started_at'] != null).firstOrNull;
+        final running = allSets
+            .where((r) =>
+                r['exercise'] == activeId &&
+                r['completed_at'] == null &&
+                r['started_at'] != null)
+            .firstOrNull;
         if (running != null) {
-          final seconds = (running['elapsed_seconds'] as int) + ((now - (running['started_at'] as int)) ~/ 1000).clamp(0, 86400).toInt();
-          await t.update('workout_sets', {'elapsed_seconds': seconds, 'started_at': null}, where: 'id=?', whereArgs: [running['id']]);
+          final seconds = (running['elapsed_seconds'] as int) +
+              ((now - (running['started_at'] as int)) ~/ 1000)
+                  .clamp(0, 86400)
+                  .toInt();
+          await t.update(
+              'workout_sets', {'elapsed_seconds': seconds, 'started_at': null},
+              where: 'id=?', whereArgs: [running['id']]);
         }
       }
-      final next = allSets.where((r) => r['exercise'] == exerciseId && r['completed_at'] == null).toList()..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int));
-      if (next.isNotEmpty && next.first['started_at'] == null) await t.update('workout_sets', {'started_at': now}, where: 'id=?', whereArgs: [next.first['id']]);
-      await t.update('workout_sessions', {'active_exercise': exerciseId}, where: 'id=?', whereArgs: [widget.sessionId]);
+      final next = allSets
+          .where(
+              (r) => r['exercise'] == exerciseId && r['completed_at'] == null)
+          .toList()
+        ..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int));
+      if (next.isNotEmpty && next.first['started_at'] == null)
+        await t.update('workout_sets', {'started_at': now},
+            where: 'id=?', whereArgs: [next.first['id']]);
+      await t.update('workout_sessions', {'active_exercise': exerciseId},
+          where: 'id=?', whereArgs: [widget.sessionId]);
     });
   }
 
-  Future<void> _completeSet(Store s, RowData session, List<RowData> allSets, List<RowData> exerciseOrder, RowData activeSet) async {
+  Future<void> _completeSet(Store s, RowData session, List<RowData> allSets,
+      List<RowData> exerciseOrder, RowData activeSet) async {
     if (!await _saveInputs(s, allSets) || !mounted) return;
     final now = DateTime.now().millisecondsSinceEpoch;
     final currentId = activeSet['exercise'] as int;
     final activeStarted = activeSet['started_at'] as int? ?? now;
-    final elapsed = (activeSet['elapsed_seconds'] as int) + ((now - activeStarted) ~/ 1000).clamp(0, 86400).toInt();
-    final currentSets = allSets.where((r) => r['exercise'] == currentId).toList()..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int));
-    final nextSet = currentSets.where((r) => r['completed_at'] == null && r['id'] != activeSet['id']).firstOrNull;
+    final elapsed = (activeSet['elapsed_seconds'] as int) +
+        ((now - activeStarted) ~/ 1000).clamp(0, 86400).toInt();
+    final currentSets = allSets
+        .where((r) => r['exercise'] == currentId)
+        .toList()
+      ..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int));
+    final nextSet = currentSets
+        .where((r) => r['completed_at'] == null && r['id'] != activeSet['id'])
+        .firstOrNull;
     RowData? nextExercise;
     if (nextSet == null) {
-      final currentIndex = exerciseOrder.indexWhere((r) => r['exercise'] == currentId);
-      final after = [...exerciseOrder.skip(currentIndex + 1), ...exerciseOrder.take(currentIndex + 1)];
+      final currentIndex =
+          exerciseOrder.indexWhere((r) => r['exercise'] == currentId);
+      final after = [
+        ...exerciseOrder.skip(currentIndex + 1),
+        ...exerciseOrder.take(currentIndex + 1)
+      ];
       for (final item in after) {
-        if (allSets.any((r) => r['exercise'] == item['exercise'] && r['completed_at'] == null && r['id'] != activeSet['id'])) { nextExercise = item; break; }
+        if (allSets.any((r) =>
+            r['exercise'] == item['exercise'] &&
+            r['completed_at'] == null &&
+            r['id'] != activeSet['id'])) {
+          nextExercise = item;
+          break;
+        }
       }
     }
     await s.write((t) async {
-      await t.update('workout_sets', {'completed_at': now, 'elapsed_seconds': elapsed, 'started_at': null}, where: 'id=?', whereArgs: [activeSet['id']]);
-      if (nextSet != null) {
-        await t.update('workout_sets', {'started_at': now}, where: 'id=?', whereArgs: [nextSet['id']]);
-      } else if (nextExercise != null) {
-        final candidate = allSets.where((r) => r['exercise'] == nextExercise!['exercise'] && r['completed_at'] == null && r['id'] != activeSet['id']).toList()..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int));
-        if (candidate.isNotEmpty) await t.update('workout_sets', {'started_at': now}, where: 'id=?', whereArgs: [candidate.first['id']]);
-        await t.update('workout_sessions', {'active_exercise': nextExercise['exercise']}, where: 'id=?', whereArgs: [widget.sessionId]);
-      }
+      await t.update('workout_sets',
+          {'completed_at': now, 'elapsed_seconds': elapsed, 'started_at': null},
+          where: 'id=?', whereArgs: [activeSet['id']]);
+      await t.update(
+        'workout_sessions',
+        {
+          'rest_until': nextSet != null || nextExercise != null
+              ? now + const Duration(seconds: 60).inMilliseconds
+              : null,
+          if (nextExercise != null) 'active_exercise': nextExercise['exercise'],
+        },
+        where: 'id=?',
+        whereArgs: [widget.sessionId],
+      );
     });
   }
 
   Future<void> _changeBanner(Store s, RowData session) async {
     final asset = await pickWorkoutBanner(context);
     if (asset == null || !mounted) return;
-    await s.change('workout_sessions', widget.sessionId, {'banner_asset': asset});
+    await s
+        .change('workout_sessions', widget.sessionId, {'banner_asset': asset});
     final templateId = session['template'] as int?;
-    if (templateId != null) await s.change('workout_templates', templateId, {'banner_asset': asset});
+    if (templateId != null)
+      await s.change('workout_templates', templateId, {'banner_asset': asset});
   }
 
-  @override Widget build(BuildContext c) {
+  @override
+  Widget build(BuildContext c) {
     final s = ref.watch(storeProvider);
-    final session = s.rows('workout_sessions').where((r) => r['id'] == widget.sessionId).firstOrNull;
-    if (session == null) return screen('Workout', feed([note('This workout session is no longer available.')]));
+    final session = s
+        .rows('workout_sessions')
+        .where((r) => r['id'] == widget.sessionId)
+        .firstOrNull;
+    if (session == null)
+      return screen('Workout',
+          feed([note('This workout session is no longer available.')]));
     final finished = session['ended'] != null;
-    final order = s.rows('workout_session_exercises').where((r) => r['session'] == widget.sessionId).toList()..sort((a, b) => (a['position'] as int).compareTo(b['position'] as int));
-    final allSets = s.rows('workout_sets').where((r) => r['session'] == widget.sessionId).toList();
+    final order = s
+        .rows('workout_session_exercises')
+        .where((r) => r['session'] == widget.sessionId)
+        .toList()
+      ..sort((a, b) => (a['position'] as int).compareTo(b['position'] as int));
+    final allSets = s
+        .rows('workout_sets')
+        .where((r) => r['session'] == widget.sessionId)
+        .toList();
     hydrate(allSets);
     final activeExercise = session['active_exercise'] as int?;
-    final selectedExercise = order.where((r) => r['exercise'] == activeExercise).firstOrNull ?? order.firstOrNull;
+    final selectedExercise =
+        order.where((r) => r['exercise'] == activeExercise).firstOrNull ??
+            order.firstOrNull;
     final exerciseId = selectedExercise?['exercise'] as int?;
-    final exercise = exerciseId == null ? null : s.rows('exercise_catalog').where((e) => e['id'] == exerciseId).firstOrNull;
-    final exerciseSets = exerciseId == null ? <RowData>[] : (allSets.where((r) => r['exercise'] == exerciseId).toList()..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int)));
-    final activeSet = exerciseSets.where((r) => r['completed_at'] == null).firstOrNull;
+    final selectedIndex =
+        selectedExercise == null ? -1 : order.indexOf(selectedExercise);
+    final exercise = exerciseId == null
+        ? null
+        : s
+            .rows('exercise_catalog')
+            .where((e) => e['id'] == exerciseId)
+            .firstOrNull;
+    final exerciseSets = exerciseId == null
+        ? <RowData>[]
+        : (allSets.where((r) => r['exercise'] == exerciseId).toList()
+          ..sort((a, b) => (a['set_no'] as int).compareTo(b['set_no'] as int)));
+    final activeSet =
+        exerciseSets.where((r) => r['completed_at'] == null).firstOrNull;
     final started = session['started'] as int;
     final ended = session['ended'] as int?;
-    final elapsed = (((ended ?? DateTime.now().millisecondsSinceEpoch) - started) ~/ 1000).clamp(0, 7 * 86400).toInt();
-    final completedSets = allSets.where((r) => r['completed_at'] != null).length;
+    final elapsed =
+        (((ended ?? DateTime.now().millisecondsSinceEpoch) - started) ~/ 1000)
+            .clamp(0, 7 * 86400)
+            .toInt();
+    final restUntil = session['rest_until'] as int?;
+    final isResting = !finished &&
+        restUntil != null &&
+        restUntil > DateTime.now().millisecondsSinceEpoch;
+    final completedSets =
+        allSets.where((r) => r['completed_at'] != null).length;
     final totalSets = allSets.length;
-    final completedExercises = order.where((e) => allSets.where((r) => r['exercise'] == e['exercise']).every((r) => r['completed_at'] != null)).length;
+    final completedExercises = order
+        .where((e) => allSets
+            .where((r) => r['exercise'] == e['exercise'])
+            .every((r) => r['completed_at'] != null))
+        .length;
 
-    Future<void> saveProgress() async { if (await _saveInputs(s, allSets) && c.mounted) message(c, 'Progress saved. The workout timer is still running.'); }
-    Future<void> finishWorkout() async {
-      if (!await confirm(c, 'Finish this workout?', 'The automatic timer will stop and your completed sets and workout duration will be saved.')) return;
-      if (!c.mounted || !await _saveInputs(s, allSets)) return;
-      final now = DateTime.now().millisecondsSinceEpoch;
-      final current = allSets.where((r) => r['exercise'] == session['active_exercise'] && r['completed_at'] == null && r['started_at'] != null).firstOrNull;
-      await s.write((t) async {
-        if (current != null) {
-          final setSeconds = (current['elapsed_seconds'] as int) + ((now - (current['started_at'] as int)) ~/ 1000).clamp(0, 86400).toInt();
-          await t.update('workout_sets', {'elapsed_seconds': setSeconds, 'started_at': null}, where: 'id=?', whereArgs: [current['id']]);
+    Future<void> saveProgress() async {
+      if (busy) return;
+      setState(() => busy = true);
+      try {
+        if (await _saveInputs(s, allSets) && c.mounted) {
+          message(c, 'Progress saved. The workout timer is still running.');
         }
-        await t.update('workout_sessions', {'ended': now}, where: 'id=?', whereArgs: [widget.sessionId]);
-      });
-      if (c.mounted) Navigator.pop(c);
+      } finally {
+        if (mounted) setState(() => busy = false);
+      }
+    }
+
+    Future<void> finishWorkout() async {
+      if (busy) return;
+      setState(() => busy = true);
+      try {
+        if (!await confirm(c, 'Finish this workout?',
+            'The automatic timer will stop and your completed sets and workout duration will be saved.')) {
+          return;
+        }
+        if (!c.mounted || !await _saveInputs(s, allSets)) return;
+        final now = DateTime.now().millisecondsSinceEpoch;
+        final current = allSets
+            .where((r) =>
+                r['exercise'] == session['active_exercise'] &&
+                r['completed_at'] == null &&
+                r['started_at'] != null)
+            .firstOrNull;
+        await s.write((t) async {
+          if (current != null) {
+            final setSeconds = (current['elapsed_seconds'] as int) +
+                ((now - (current['started_at'] as int)) ~/ 1000)
+                    .clamp(0, 86400)
+                    .toInt();
+            await t.update('workout_sets',
+                {'elapsed_seconds': setSeconds, 'started_at': null},
+                where: 'id=?', whereArgs: [current['id']]);
+          }
+          await t.update('workout_sessions', {'ended': now, 'rest_until': null},
+              where: 'id=?', whereArgs: [widget.sessionId]);
+        });
+        if (c.mounted) {
+          await Navigator.pushReplacement<void, void>(
+            c,
+            MaterialPageRoute(
+              builder: (_) => WorkoutSummaryPage(widget.sessionId),
+            ),
+          );
+        }
+      } finally {
+        if (mounted) setState(() => busy = false);
+      }
     }
 
     return Scaffold(
-      appBar: AppBar(title: Text('${session['name']} · ${workoutDayName(session['weekday'])}')),
-      body: SafeArea(child: feed([
+      appBar: AppBar(
+          title: Text(
+              '${session['name']} · ${workoutDayName(session['weekday'])}')),
+      body: SafeArea(
+          child: feed([
         panel(c, [
-          Stack(alignment: Alignment.bottomRight, children: [workoutBanner(session['banner_asset']), Padding(padding: const EdgeInsets.all(8), child: FilledButton.tonalIcon(onPressed: finished ? null : () => _changeBanner(s, session), icon: const Icon(Icons.upload_file_outlined), label: const Text('Upload banner')))]),
+          Stack(alignment: Alignment.bottomRight, children: [
+            workoutBanner(session['banner_asset']),
+            Padding(
+                padding: const EdgeInsets.all(8),
+                child: FilledButton.tonalIcon(
+                    onPressed:
+                        finished ? null : () => _changeBanner(s, session),
+                    icon: const Icon(Icons.upload_file_outlined),
+                    label: const Text('Upload banner')))
+          ]),
           const SizedBox(height: 12),
-          Row(children: [const Icon(Icons.timer_outlined, color: green), const SizedBox(width: 8), Text(_durationText(elapsed), style: Theme.of(c).textTheme.headlineMedium?.copyWith(fontWeight: FontWeight.w800)), const SizedBox(width: 10), const Expanded(child: Text('Timer tracks automatically until you finish.'))]),
+          Row(children: [
+            const Icon(Icons.timer_outlined, color: green),
+            const SizedBox(width: 8),
+            Text(_durationText(elapsed),
+                style: Theme.of(c)
+                    .textTheme
+                    .headlineMedium
+                    ?.copyWith(fontWeight: FontWeight.w800)),
+          ]),
+          const Text('Timer tracks automatically until you finish.'),
           const SizedBox(height: 10),
-          Text('$completedExercises of ${order.length} exercises · $completedSets of $totalSets sets'),
+          Text(
+              '$completedExercises of ${order.length} exercises · $completedSets of $totalSets sets'),
           const SizedBox(height: 6),
-          LinearProgressIndicator(value: totalSets == 0 ? 0 : completedSets / totalSets, color: green, minHeight: 7, borderRadius: BorderRadius.circular(8)),
+          LinearProgressIndicator(
+              value: totalSets == 0 ? 0 : completedSets / totalSets,
+              color: green,
+              minHeight: 7,
+              borderRadius: BorderRadius.circular(8)),
         ]),
-        if (exercise != null) panel(c, [
-          Row(children: [Expanded(child: heading(exercise['name'])), IconButton(tooltip: 'Exercise progress', onPressed: () => open<void>(c, ExerciseProgress(exercise['id'])), icon: const Icon(Icons.show_chart))]),
-          if (exercise['equipment'].toString().isNotEmpty) note('${exercise['equipment']} · ${exercise['unit']}'),
-          if (activeSet != null && !finished) Container(margin: const EdgeInsets.only(bottom: 12), padding: const EdgeInsets.all(12), decoration: BoxDecoration(color: green.withAlpha(18), borderRadius: BorderRadius.circular(14)), child: Row(children: [const Icon(Icons.timer, color: green), const SizedBox(width: 8), Text('Set ${activeSet['set_no']} time · ${_durationText((activeSet['elapsed_seconds'] as int) + (activeSet['started_at'] == null ? 0 : ((DateTime.now().millisecondsSinceEpoch - (activeSet['started_at'] as int)) ~/ 1000)))}', style: const TextStyle(fontWeight: FontWeight.w700))])),
-          for (final set in exerciseSets) _WorkoutSetRow(
-            row: set, repController: reps[set['id']]!, loadController: loads[set['id']]!,
-            unit: exercise['unit'], isActive: set['id'] == activeSet?['id'], readOnly: finished || set['completed_at'] != null,
-            onComplete: set['id'] == activeSet?['id'] && !finished ? () => guard(c, () => _completeSet(s, session, allSets, order, set)) : null,
-          ),
-          if (activeSet == null) note('All sets for this exercise are complete. Select another exercise below or finish the workout.'),
-        ]),
-        panel(c, [heading('Exercises · tap to switch'),
-          for (final item in order) Builder(builder: (_) {
-            final ex = s.rows('exercise_catalog').where((r) => r['id'] == item['exercise']).firstOrNull;
-            if (ex == null) return const SizedBox.shrink();
-            final sets = allSets.where((r) => r['exercise'] == item['exercise']).toList();
-            final done = sets.where((r) => r['completed_at'] != null).length;
-            final selected = item['exercise'] == exerciseId;
-            return ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: CircleAvatar(backgroundColor: selected ? green.withAlpha(22) : null, foregroundColor: selected ? green : null, child: Text('${item['position'] + 1}')),
-              title: Text(ex['name'], style: TextStyle(fontWeight: selected ? FontWeight.w700 : FontWeight.normal)),
-              subtitle: Text('$done/${sets.length} sets'),
-              trailing: selected ? const Icon(Icons.radio_button_checked, color: green) : const Icon(Icons.chevron_right),
-              onTap: finished || selected ? null : () => guard(c, () => _selectExercise(s, session, allSets, item['exercise'])),
-            );
-          }),
+        if (exercise != null)
+          panel(c, [
+            heading(exercise['name'],
+                action: IconButton(
+                    tooltip: 'Exercise progress',
+                    onPressed: () =>
+                        open<void>(c, ExerciseProgress(exercise['id'])),
+                    icon: const Icon(Icons.show_chart))),
+            if (exercise['equipment'].toString().isNotEmpty)
+              note('${exercise['equipment']} · ${exercise['unit']}'),
+            if (isResting)
+              Container(
+                margin: const EdgeInsets.only(bottom: 12),
+                padding: const EdgeInsets.all(12),
+                decoration: BoxDecoration(
+                    color: green.withAlpha(18),
+                    borderRadius: BorderRadius.circular(14)),
+                child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      const Icon(Icons.hourglass_bottom, color: green),
+                      const SizedBox(width: 8),
+                      Text(
+                          'Rest · ${((restUntil - DateTime.now().millisecondsSinceEpoch) / 1000).ceil()} sec'),
+                      TextButton(
+                        onPressed: () =>
+                            guard(c, () => _finishRest(s, session)),
+                        child: const Text('Skip'),
+                      ),
+                    ]),
+              ),
+            if (activeSet != null && !finished)
+              Container(
+                  margin: const EdgeInsets.only(bottom: 12),
+                  padding: const EdgeInsets.all(12),
+                  decoration: BoxDecoration(
+                      color: green.withAlpha(18),
+                      borderRadius: BorderRadius.circular(14)),
+                  child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const Icon(Icons.timer, color: green),
+                        const SizedBox(width: 8),
+                        Text(
+                            'Set ${activeSet['set_no']} time · ${_durationText((activeSet['elapsed_seconds'] as int) + (activeSet['started_at'] == null ? 0 : ((DateTime.now().millisecondsSinceEpoch - (activeSet['started_at'] as int)) ~/ 1000)))}',
+                            style: const TextStyle(fontWeight: FontWeight.w700))
+                      ])),
+            for (final set in exerciseSets)
+              _WorkoutSetRow(
+                row: set,
+                repController: reps[set['id']]!,
+                loadController: loads[set['id']]!,
+                unit: exercise['unit'],
+                isActive: set['id'] == activeSet?['id'],
+                readOnly: finished || set['completed_at'] != null,
+                onComplete: set['id'] == activeSet?['id'] &&
+                        !finished &&
+                        !isResting
+                    ? () => guard(
+                        c, () => _completeSet(s, session, allSets, order, set))
+                    : null,
+              ),
+            if (activeSet == null)
+              note(
+                  'All sets for this exercise are complete. Select another exercise below or finish the workout.'),
+          ]),
+        if (exerciseId != null && order.length > 1 && selectedIndex >= 0)
+          panel(c, [
+            OutlinedButton.icon(
+              onPressed: finished || selectedIndex == 0
+                  ? null
+                  : () => guard(
+                        c,
+                        () => _selectExercise(
+                          s,
+                          session,
+                          allSets,
+                          order[selectedIndex - 1]['exercise'],
+                        ),
+                      ),
+              icon: const Icon(Icons.chevron_left),
+              label: const Text('Previous'),
+            ),
+            const SizedBox(height: 8),
+            FilledButton.icon(
+              onPressed: finished || selectedIndex == order.length - 1
+                  ? null
+                  : () => guard(
+                        c,
+                        () => _selectExercise(
+                          s,
+                          session,
+                          allSets,
+                          order[selectedIndex + 1]['exercise'],
+                        ),
+                      ),
+              icon: const Icon(Icons.chevron_right),
+              label: const Text('Next'),
+            ),
+          ]),
+        panel(c, [
+          heading('Exercises · tap to switch'),
+          for (final item in order)
+            Builder(builder: (_) {
+              final ex = s
+                  .rows('exercise_catalog')
+                  .where((r) => r['id'] == item['exercise'])
+                  .firstOrNull;
+              if (ex == null) return const SizedBox.shrink();
+              final sets = allSets
+                  .where((r) => r['exercise'] == item['exercise'])
+                  .toList();
+              final done = sets.where((r) => r['completed_at'] != null).length;
+              final selected = item['exercise'] == exerciseId;
+              return ListTile(
+                contentPadding: EdgeInsets.zero,
+                leading: CircleAvatar(
+                    backgroundColor: selected ? green.withAlpha(22) : null,
+                    foregroundColor: selected ? green : null,
+                    child: Text('${item['position'] + 1}')),
+                title: Text(ex['name'],
+                    style: TextStyle(
+                        fontWeight:
+                            selected ? FontWeight.w700 : FontWeight.normal)),
+                subtitle: Text('$done/${sets.length} sets'),
+                trailing: selected
+                    ? const Icon(Icons.radio_button_checked, color: green)
+                    : const Icon(Icons.chevron_right),
+                onTap: finished || selected
+                    ? null
+                    : () => guard(
+                        c,
+                        () => _selectExercise(
+                            s, session, allSets, item['exercise'])),
+              );
+            }),
         ]),
       ])),
-      bottomNavigationBar: finished ? null : SafeArea(top: false, child: Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 12), child: Row(children: [
-        Expanded(child: OutlinedButton(onPressed: busy ? null : () => guard(c, saveProgress), child: const Text('Save progress'))),
-        const SizedBox(width: 10),
-        Expanded(child: FilledButton.icon(onPressed: busy ? null : () => guard(c, finishWorkout), icon: const Icon(Icons.check), label: const Text('Finish workout'))),
-      ]))),
+      bottomNavigationBar: finished
+          ? null
+          : SafeArea(
+              top: false,
+              child: Padding(
+                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+                  child: Column(mainAxisSize: MainAxisSize.min, children: [
+                    SizedBox(
+                        width: double.infinity,
+                        child: OutlinedButton(
+                            onPressed:
+                                busy ? null : () => guard(c, saveProgress),
+                            child: const Text('Save progress'))),
+                    const SizedBox(height: 8),
+                    SizedBox(
+                        width: double.infinity,
+                        child: FilledButton.icon(
+                            onPressed:
+                                busy ? null : () => guard(c, finishWorkout),
+                            icon: const Icon(Icons.check),
+                            label: const Text('Finish workout'))),
+                  ]))),
     );
   }
 }
 
+class WorkoutSummaryPage extends ConsumerWidget {
+  const WorkoutSummaryPage(this.sessionId, {super.key});
+  final int sessionId;
+
+  @override
+  Widget build(BuildContext c, WidgetRef ref) {
+    final s = ref.watch(storeProvider);
+    final session = s
+        .rows('workout_sessions')
+        .where((r) => r['id'] == sessionId)
+        .firstOrNull;
+    if (session == null) {
+      return screen(
+          'Workout summary', feed([note('Workout summary unavailable.')]));
+    }
+    final sets =
+        s.rows('workout_sets').where((r) => r['session'] == sessionId).toList();
+    final completed = sets.where((r) => r['completed_at'] != null).toList();
+    final elapsed =
+        (((session['ended'] as int) - (session['started'] as int)) ~/ 1000)
+            .clamp(0, 7 * 86400);
+    final order = s
+        .rows('workout_session_exercises')
+        .where((r) => r['session'] == sessionId)
+        .toList();
+    final repetitions =
+        completed.fold<int>(0, (total, set) => total + (set['reps'] as int));
+
+    return screen(
+        'Workout summary',
+        feed([
+          panel(c, [
+            const Icon(Icons.check_circle, color: green, size: 44),
+            const SizedBox(height: 8),
+            Text(session['name'],
+                textAlign: TextAlign.center,
+                style: Theme.of(c).textTheme.headlineSmall?.copyWith(
+                      fontWeight: FontWeight.w800,
+                    )),
+            const SizedBox(height: 4),
+            Text(session['day'], textAlign: TextAlign.center),
+          ]),
+          panel(c, [
+            heading('Session totals'),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.timer_outlined, color: green),
+              title: const Text('Duration'),
+              trailing: Text(_durationText(elapsed)),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.fitness_center, color: green),
+              title: const Text('Exercises'),
+              trailing: Text('${order.length}'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.checklist, color: green),
+              title: const Text('Sets completed'),
+              trailing: Text('${completed.length} / ${sets.length}'),
+            ),
+            ListTile(
+              contentPadding: EdgeInsets.zero,
+              leading: const Icon(Icons.repeat, color: green),
+              title: const Text('Repetitions completed'),
+              trailing: Text('$repetitions'),
+            ),
+          ]),
+          FilledButton.icon(
+            onPressed: () => Navigator.pop(c),
+            icon: const Icon(Icons.check),
+            label: const Text('Done'),
+          ),
+        ]));
+  }
+}
+
 class _WorkoutSetRow extends StatelessWidget {
-  const _WorkoutSetRow({required this.row, required this.repController, required this.loadController, required this.unit, required this.isActive, required this.readOnly, this.onComplete});
+  const _WorkoutSetRow(
+      {required this.row,
+      required this.repController,
+      required this.loadController,
+      required this.unit,
+      required this.isActive,
+      required this.readOnly,
+      this.onComplete});
   final RowData row;
   final TextEditingController repController, loadController;
   final String unit;
   final bool isActive, readOnly;
   final VoidCallback? onComplete;
-  @override Widget build(BuildContext c) {
+  @override
+  Widget build(BuildContext c) {
     final done = row['completed_at'] != null;
     final elapsed = _durationText(row['elapsed_seconds'] as int);
     return Container(
-      margin: const EdgeInsets.only(bottom: 8), padding: const EdgeInsets.all(10),
-      decoration: BoxDecoration(color: done ? green.withAlpha(18) : null, borderRadius: BorderRadius.circular(14), border: Border.all(color: isActive ? green : Theme.of(c).dividerColor, width: isActive ? 1.5 : 1)),
-      child: Column(children: [
-        Row(children: [Expanded(child: Text('Set ${row['set_no']}', style: const TextStyle(fontWeight: FontWeight.w700))), if (done) Row(children: [const Icon(Icons.check_circle, color: green, size: 18), const SizedBox(width: 4), Text('Done · $elapsed')]) else if (isActive) const Text('Current set', style: TextStyle(color: green, fontWeight: FontWeight.w700)) else const Text('Up next')]),
+      margin: const EdgeInsets.only(bottom: 8),
+      padding: const EdgeInsets.all(10),
+      decoration: BoxDecoration(
+          color: done ? green.withAlpha(18) : null,
+          borderRadius: BorderRadius.circular(14),
+          border: Border.all(
+              color: isActive ? green : Theme.of(c).dividerColor,
+              width: isActive ? 1.5 : 1)),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Text('Set ${row['set_no']}',
+            style: const TextStyle(fontWeight: FontWeight.w700)),
+        if (done)
+          Row(children: [
+            const Icon(Icons.check_circle, color: green, size: 18),
+            const SizedBox(width: 4),
+            Text('Done · $elapsed')
+          ])
+        else if (isActive)
+          const Text('Current set',
+              style: TextStyle(color: green, fontWeight: FontWeight.w700))
+        else
+          const Text('Up next'),
         const SizedBox(height: 6),
-        Row(children: [
-          Expanded(child: TextField(controller: repController, readOnly: readOnly, keyboardType: TextInputType.number, decoration: const InputDecoration(labelText: 'Reps', isDense: true))),
-          const SizedBox(width: 8),
-          Expanded(child: TextField(controller: loadController, readOnly: readOnly || unit == 'bodyweight', keyboardType: const TextInputType.numberWithOptions(decimal: true), decoration: InputDecoration(labelText: unit == 'bodyweight' ? 'Load' : 'Weight ($unit)', isDense: true))),
-          if (onComplete != null) ...[const SizedBox(width: 8), IconButton.filled(onPressed: onComplete, tooltip: 'Complete set', icon: const Icon(Icons.check))],
-        ]),
+        TextField(
+            controller: repController,
+            readOnly: readOnly,
+            keyboardType: TextInputType.number,
+            decoration:
+                const InputDecoration(labelText: 'Reps', isDense: true)),
+        const SizedBox(height: 8),
+        TextField(
+            controller: loadController,
+            readOnly: readOnly || unit == 'bodyweight',
+            keyboardType: const TextInputType.numberWithOptions(decimal: true),
+            decoration: InputDecoration(
+                labelText: unit == 'bodyweight' ? 'Load' : 'Weight ($unit)',
+                isDense: true)),
+        if (onComplete != null)
+          Align(
+            alignment: Alignment.centerRight,
+            child: IconButton.filled(
+                onPressed: onComplete,
+                tooltip: 'Complete set',
+                icon: const Icon(Icons.check)),
+          ),
       ]),
     );
   }
@@ -744,19 +1656,78 @@ class _WorkoutSetRow extends StatelessWidget {
 class ExerciseProgress extends ConsumerWidget {
   const ExerciseProgress(this.exerciseId, {super.key});
   final int exerciseId;
-  @override Widget build(BuildContext c, WidgetRef ref) {
+  @override
+  Widget build(BuildContext c, WidgetRef ref) {
     final s = ref.watch(storeProvider);
-    final exercise = s.rows('exercise_catalog').where((r) => r['id'] == exerciseId).firstOrNull;
-    if (exercise == null) return screen('Exercise progress', feed([note('Exercise not found.')]));
-    final sessions = s.rows('workout_sessions').where((session) => session['ended'] != null && s.rows('workout_session_exercises').any((e) => e['session'] == session['id'] && e['exercise'] == exerciseId)).toList()..sort((a, b) => (a['started'] as int).compareTo(b['started'] as int));
+    final exercise = s
+        .rows('exercise_catalog')
+        .where((r) => r['id'] == exerciseId)
+        .firstOrNull;
+    if (exercise == null)
+      return screen('Exercise progress', feed([note('Exercise not found.')]));
+    final sessions = s
+        .rows('workout_sessions')
+        .where((session) =>
+            session['ended'] != null &&
+            s.rows('workout_session_exercises').any((e) =>
+                e['session'] == session['id'] && e['exercise'] == exerciseId))
+        .toList()
+      ..sort((a, b) => (a['started'] as int).compareTo(b['started'] as int));
     final points = <FlSpot>[];
     for (var i = 0; i < sessions.length; i++) {
-      final sets = s.rows('workout_sets').where((r) => r['session'] == sessions[i]['id'] && r['exercise'] == exerciseId).toList();
-      if (sets.isNotEmpty) points.add(FlSpot(i.toDouble(), sets.map((r) => r['load'] as int).reduce((a, b) => a > b ? a : b) / 100));
+      final sets = s
+          .rows('workout_sets')
+          .where((r) =>
+              r['session'] == sessions[i]['id'] && r['exercise'] == exerciseId)
+          .toList();
+      if (sets.isNotEmpty)
+        points.add(FlSpot(
+            i.toDouble(),
+            sets.map((r) => r['load'] as int).reduce((a, b) => a > b ? a : b) /
+                100));
     }
-    return screen('${exercise['name']} progress', feed([
-      panel(c, [heading('Weight over completed sessions'), if (points.isEmpty) note('Complete a workout with this exercise to start the chart.'), if (points.isNotEmpty) SizedBox(height: 210, child: LineChart(LineChartData(minX: 0, maxX: (points.length - 1).clamp(1, 1 << 20).toDouble(), titlesData: const FlTitlesData(show: false), gridData: const FlGridData(show: false), borderData: FlBorderData(show: false), lineBarsData: [LineChartBarData(spots: points, color: green, barWidth: 3, dotData: const FlDotData(show: true))])))]),
-      panel(c, [heading('Recent workouts'), for (final session in sessions.reversed.take(12)) Builder(builder: (_) { final sets = s.rows('workout_sets').where((r) => r['session'] == session['id'] && r['exercise'] == exerciseId).toList(); return ListTile(contentPadding: EdgeInsets.zero, title: Text(session['day']), subtitle: Text('${sets.length} sets'), trailing: Text('${decimal(sets.map((r) => r['load'] as int).fold<int>(0, (a, b) => a > b ? a : b))} ${exercise['unit']}')); })]),
-    ]));
+    return screen(
+        '${exercise['name']} progress',
+        feed([
+          panel(c, [
+            heading('Weight over completed sessions'),
+            if (points.isEmpty)
+              note('Complete a workout with this exercise to start the chart.'),
+            if (points.isNotEmpty)
+              SizedBox(
+                  height: 210,
+                  child: LineChart(LineChartData(
+                      minX: 0,
+                      maxX: (points.length - 1).clamp(1, 1 << 20).toDouble(),
+                      titlesData: const FlTitlesData(show: false),
+                      gridData: const FlGridData(show: false),
+                      borderData: FlBorderData(show: false),
+                      lineBarsData: [
+                        LineChartBarData(
+                            spots: points,
+                            color: green,
+                            barWidth: 3,
+                            dotData: const FlDotData(show: true))
+                      ])))
+          ]),
+          panel(c, [
+            heading('Recent workouts'),
+            for (final session in sessions.reversed.take(12))
+              Builder(builder: (_) {
+                final sets = s
+                    .rows('workout_sets')
+                    .where((r) =>
+                        r['session'] == session['id'] &&
+                        r['exercise'] == exerciseId)
+                    .toList();
+                return ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: Text(session['day']),
+                    subtitle: Text('${sets.length} sets'),
+                    trailing: Text(
+                        '${decimal(sets.map((r) => r['load'] as int).fold<int>(0, (a, b) => a > b ? a : b))} ${exercise['unit']}'));
+              })
+          ]),
+        ]));
   }
 }

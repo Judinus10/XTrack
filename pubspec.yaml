@@ -34,3 +34,6 @@ flutter:
     - assets/v6.sql
     - assets/v7.sql
     - assets/v8.sql
+    - assets/v9.sql
+    - assets/v10.sql
+    - assets/v11.sql
