@@ -31,7 +31,6 @@ Widget workoutBanner(String? path, {double radius = 16}) {
   final file = path == null || path.isEmpty || path.startsWith('assets/')
       ? null
       : File(path);
-  final exists = file?.existsSync() ?? false;
   return ClipRRect(
     borderRadius: BorderRadius.circular(radius),
     child: AspectRatio(
@@ -39,19 +38,47 @@ Widget workoutBanner(String? path, {double radius = 16}) {
       aspectRatio: 1.5,
       child: ColoredBox(
         color: const Color(0xff10263b),
-        child: exists
-            ? Image.file(file!,
+        child: file != null
+            ? Image.file(file,
+                cacheWidth: 1200,
                 fit: BoxFit.contain,
                 alignment: Alignment.center,
-                errorBuilder: (_, __, ___) => const _BannerPlaceholder())
+                errorBuilder: (_, __, ___) => const _BannerPlaceholder(),
+                frameBuilder: (context, child, frame, synchronous) =>
+                    frame == null ? const _BannerPlaceholder() : child)
             : const _BannerPlaceholder(),
       ),
     ),
   );
 }
 
+Widget workoutImageThumbnail(String? path, {double size = 48}) {
+  if (path == null || path.isEmpty || path.startsWith('assets/')) {
+    return CircleAvatar(
+      radius: size / 2,
+      child: const Icon(Icons.fitness_center, size: 18),
+    );
+  }
+  return ClipRRect(
+    borderRadius: BorderRadius.circular(10),
+    child: SizedBox(
+      width: size,
+      height: size,
+      child: Image.file(
+        File(path),
+        cacheWidth: 256,
+        fit: BoxFit.contain,
+        errorBuilder: (_, __, ___) => const ColoredBox(
+          color: Color(0xff10263b),
+          child: Icon(Icons.broken_image_outlined, color: Colors.white70),
+        ),
+      ),
+    ),
+  );
+}
+
 Future<void> openWorkoutImage(BuildContext c, String? path) async {
-  if (path == null || path.isEmpty) {
+  if (path == null || path.isEmpty || path.startsWith('assets/')) {
     message(c, 'This routine has no uploaded image.');
     return;
   }
@@ -59,20 +86,33 @@ Future<void> openWorkoutImage(BuildContext c, String? path) async {
 }
 
 class WorkoutImageViewer extends StatelessWidget {
-  const WorkoutImageViewer(this.path, {super.key});
+  const WorkoutImageViewer(this.path,
+      {this.title = 'Routine image', super.key});
   final String path;
+  final String title;
   @override
   Widget build(BuildContext c) => Scaffold(
         backgroundColor: Colors.black,
         appBar: AppBar(
           backgroundColor: Colors.black,
           foregroundColor: Colors.white,
-          title: const Text('Routine image'),
+          title: Text(title),
         ),
-        body: InteractiveViewer(
-          minScale: 0.5,
-          maxScale: 5,
-          child: Center(child: Image.file(File(path), fit: BoxFit.contain)),
+        body: SafeArea(
+          child: InteractiveViewer(
+            minScale: 0.5,
+            maxScale: 6,
+            child: Center(
+              child: Image.file(
+                File(path),
+                fit: BoxFit.contain,
+                errorBuilder: (_, __, ___) => const Text(
+                  'This image is unavailable.',
+                  style: TextStyle(color: Colors.white70),
+                ),
+              ),
+            ),
+          ),
         ),
       );
 }
@@ -94,41 +134,372 @@ class _BannerPlaceholder extends StatelessWidget {
 }
 
 Future<String?> pickWorkoutBanner(BuildContext c) async {
-  try {
-    return await Vault.device.invokeMethod<String>('pickWorkoutImage');
-  } catch (e) {
-    if (c.mounted) message(c, e);
-    return null;
-  }
+  return _selectAndPreviewImage(c, camera: false);
 }
 
 Future<String?> takeWorkoutBanner(BuildContext c) async {
-  try {
-    return await Vault.device.invokeMethod<String>('takeWorkoutImage');
-  } catch (e) {
-    if (c.mounted) message(c, e);
-    return null;
+  return _selectAndPreviewImage(c, camera: true);
+}
+
+Future<String?> _selectAndPreviewImage(BuildContext c,
+    {required bool camera}) async {
+  while (c.mounted) {
+    String? path;
+    try {
+      path = await Vault.device.invokeMethod<String>(
+          camera ? 'takeWorkoutImage' : 'pickWorkoutImage');
+    } on PlatformException catch (error, stackTrace) {
+      debugPrint('XTrack ${camera ? 'camera' : 'gallery'} selection failed: '
+          '$error\n$stackTrace');
+      if (camera &&
+          (error.code == 'camera_permission_denied' ||
+              error.code == 'camera_permission_permanently_denied')) {
+        if (!c.mounted) return null;
+        final permanent = error.code == 'camera_permission_permanently_denied';
+        final action = await showDialog<String>(
+          context: c,
+          builder: (context) => AlertDialog(
+            title: const Text('Camera permission required'),
+            content: Text(permanent
+                ? 'Allow camera access for XTrack in Android settings, then retry.'
+                : 'Allow camera access to take a workout photo.'),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(context, 'cancel'),
+                child: const Text('Not now'),
+              ),
+              FilledButton(
+                onPressed: () =>
+                    Navigator.pop(context, permanent ? 'settings' : 'retry'),
+                child: Text(permanent ? 'Open Settings' : 'Retry'),
+              ),
+            ],
+          ),
+        );
+        if (action == 'retry') continue;
+        if (action == 'settings' && c.mounted) {
+          try {
+            final granted =
+                await Vault.device.invokeMethod<bool>('openAppSettings');
+            if (granted == true) continue;
+            if (c.mounted) {
+              message(c,
+                  'Camera permission is still disabled. Enable it in Settings and retry.');
+            }
+          } on PlatformException catch (settingsError, settingsStack) {
+            debugPrint(
+                'XTrack could not open app settings: $settingsError\n$settingsStack');
+            if (c.mounted) {
+              message(c,
+                  'Could not open app settings. Enable camera access in Android Settings.');
+            }
+          }
+        }
+        return null;
+      }
+
+      if (c.mounted) {
+        message(
+          c,
+          error.code == 'image_recovery_pending'
+              ? 'Attach or discard the image saved from your previous selection first.'
+              : camera
+                  ? error.code == 'camera_unavailable'
+                      ? 'No camera app is available on this device.'
+                      : 'Could not take a photo. Please try again.'
+                  : 'Could not open the photo library. Please try again.',
+        );
+      }
+      return null;
+    } catch (error, stackTrace) {
+      debugPrint('XTrack image selection failed: $error\n$stackTrace');
+      if (c.mounted) {
+        message(
+            c,
+            camera
+                ? 'Could not take a photo. Please try again.'
+                : 'Could not open the photo library. Please try again.');
+      }
+      return null;
+    }
+
+    if (path == null) return null;
+    try {
+      if (!c.mounted) {
+        await _deleteManagedImage(path);
+        return null;
+      }
+      if (await _previewSelectedImage(c, path)) return path;
+      await _deleteManagedImage(path);
+      return null;
+    } catch (error, stackTrace) {
+      debugPrint(
+          'XTrack selected image validation failed: $error\n$stackTrace');
+      await _deleteManagedImage(path);
+      if (c.mounted) {
+        message(
+            c, 'This image could not be opened. Please choose another image.');
+      }
+      return null;
+    }
   }
+  return null;
+}
+
+Future<bool> _previewSelectedImage(BuildContext c, String path) async =>
+    await showDialog<bool>(
+      context: c,
+      builder: (_) => _ImagePreviewDialog(path),
+    ) ??
+    false;
+
+Future<bool> _deleteManagedImage(String path) async {
+  try {
+    final deleted = await Vault.device
+            .invokeMethod<bool>('deleteWorkoutImage', {'path': path}) ??
+        false;
+    if (deleted) await _acknowledgeRecoveredImage(path);
+    return deleted;
+  } on PlatformException catch (error, stackTrace) {
+    debugPrint('XTrack managed image cleanup failed: $error\n$stackTrace');
+    return false;
+  } on MissingPluginException catch (error, stackTrace) {
+    debugPrint(
+        'XTrack image cleanup bridge is unavailable: $error\n$stackTrace');
+    return false;
+  }
+}
+
+Future<bool> _acknowledgeRecoveredImage(String path) async {
+  try {
+    return await Vault.device.invokeMethod<bool>(
+            'acknowledgeRecoveredWorkoutImage', {'path': path}) ??
+        false;
+  } on PlatformException catch (error, stackTrace) {
+    debugPrint('XTrack recovered image acknowledgement failed: '
+        '$error\n$stackTrace');
+    return false;
+  } on MissingPluginException catch (error, stackTrace) {
+    debugPrint('XTrack image recovery bridge is unavailable: '
+        '$error\n$stackTrace');
+    return false;
+  }
+}
+
+Future<void> _acknowledgeImageAttachment(BuildContext c, String path) async {
+  if (!await _acknowledgeRecoveredImage(path) && c.mounted) {
+    message(
+      c,
+      'Image saved, but recovery could not be cleared. Restart XTrack before choosing another image.',
+    );
+  }
+}
+
+bool _imageIsReferenced(Store store, String path) {
+  return store
+          .rows('workout_templates')
+          .any((row) => row['banner_asset'] == path) ||
+      store
+          .rows('workout_sessions')
+          .any((row) => row['banner_asset'] == path) ||
+      store.rows('exercise_catalog').any((row) => row['image_asset'] == path);
+}
+
+Future<void> _deleteImageWhenUnused(Store store, String? path) async {
+  if (path == null || path.isEmpty || _imageIsReferenced(store, path)) return;
+  final deleted = await _deleteManagedImage(path);
+  if (!deleted) {
+    debugPrint('XTrack image is not managed or could not be removed: $path');
+  }
+}
+
+Future<void> _saveImageForRecord(
+  BuildContext c,
+  Store store, {
+  required String table,
+  required int id,
+  required String column,
+  required bool camera,
+}) async {
+  final record = store.rows(table).where((row) => row['id'] == id).firstOrNull;
+  if (record == null) return;
+  final oldPath = record[column] as String?;
+  final newPath =
+      camera ? await takeWorkoutBanner(c) : await pickWorkoutBanner(c);
+  if (newPath == null) return;
+  try {
+    await store.change(table, id, {column: newPath});
+    final saved = store
+        .rows(table)
+        .any((row) => row['id'] == id && row[column] == newPath);
+    if (!saved) {
+      throw StateError('The selected image could not be attached.');
+    }
+  } catch (_) {
+    await _deleteManagedImage(newPath);
+    rethrow;
+  }
+  await _acknowledgeImageAttachment(c, newPath);
+  await _deleteImageWhenUnused(store, oldPath);
+}
+
+Future<void> _removeImageFromRecord(
+  Store store, {
+  required String table,
+  required int id,
+  required String column,
+}) async {
+  final oldPath = store
+      .rows(table)
+      .where((row) => row['id'] == id)
+      .firstOrNull?[column] as String?;
+  await store.change(table, id, {column: ''});
+  await _deleteImageWhenUnused(store, oldPath);
+}
+
+Future<String?> _optionalNewImage(BuildContext c, String subject) async {
+  final action = await choose(c, '$subject image (optional)', [
+    'Skip',
+    'Choose from Gallery',
+    'Take Photo',
+  ]);
+  if (!c.mounted || action == null || action == 'Skip') return null;
+  return action == 'Take Photo' ? takeWorkoutBanner(c) : pickWorkoutBanner(c);
+}
+
+class _ImagePreviewDialog extends StatefulWidget {
+  const _ImagePreviewDialog(this.path);
+  final String path;
+
+  @override
+  State<_ImagePreviewDialog> createState() => _ImagePreviewDialogState();
+}
+
+class _ImagePreviewDialogState extends State<_ImagePreviewDialog> {
+  bool _decoded = false;
+  bool _failed = false;
+  Timer? _loadTimeout;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadTimeout = Timer(const Duration(seconds: 10), () {
+      if (mounted && !_decoded && !_failed) {
+        setState(() => _failed = true);
+      }
+    });
+  }
+
+  @override
+  void dispose() {
+    _loadTimeout?.cancel();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => AlertDialog(
+        title: const Text('Preview image'),
+        content: SizedBox(
+          width: 320,
+          height: 360,
+          child: ColoredBox(
+            color: const Color(0xff10263b),
+            child: Image.file(
+              File(widget.path),
+              cacheWidth: 1200,
+              fit: BoxFit.contain,
+              frameBuilder: (context, child, frame, synchronous) {
+                if (_failed) {
+                  return const Center(
+                    child: Text(
+                      'Preview could not be loaded. Cancel and choose another image.',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(color: Colors.white70),
+                    ),
+                  );
+                }
+                if (frame == null) {
+                  return const Center(child: CircularProgressIndicator());
+                }
+                if (!_decoded) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && !_decoded) {
+                      _loadTimeout?.cancel();
+                      setState(() => _decoded = true);
+                    }
+                  });
+                }
+                return child;
+              },
+              errorBuilder: (_, error, stackTrace) {
+                debugPrint(
+                    'XTrack image preview decode failed: $error\n$stackTrace');
+                if (!_failed && !_decoded) {
+                  WidgetsBinding.instance.addPostFrameCallback((_) {
+                    if (mounted && !_failed) {
+                      _loadTimeout?.cancel();
+                      setState(() => _failed = true);
+                    }
+                  });
+                }
+                return const Center(
+                  child: Text(
+                    'This image could not be decoded.',
+                    style: TextStyle(color: Colors.white70),
+                  ),
+                );
+              },
+            ),
+          ),
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.pop(context, false),
+            child: const Text('Cancel'),
+          ),
+          FilledButton(
+            onPressed: _decoded && !_failed
+                ? () => Navigator.pop(context, true)
+                : null,
+            child: const Text('Use image'),
+          ),
+        ],
+      );
 }
 
 Future<RowData?> createWorkoutRoutine(BuildContext c, Store s,
     {int? assignedWeekday}) async {
   final name = await prompt(c, 'Routine name');
   if (name == null || name.trim().isEmpty || !c.mounted) return null;
+  final imagePath = await _optionalNewImage(c, 'Routine');
+  if (!c.mounted) {
+    if (imagePath != null) await _deleteManagedImage(imagePath);
+    return null;
+  }
   final createdAt = DateTime.now().millisecondsSinceEpoch;
-  await s.save('workout_templates', {
-    'name': name.trim(),
-    'weekday': assignedWeekday,
-    'banner_asset': '',
-    'created': createdAt,
-    'description': '',
-    'muscle_groups': '',
-    'estimated_minutes': 0,
-  });
+  try {
+    await s.save('workout_templates', {
+      'name': name.trim(),
+      'weekday': assignedWeekday,
+      'banner_asset': imagePath ?? '',
+      'created': createdAt,
+      'description': '',
+      'muscle_groups': '',
+      'estimated_minutes': 0,
+    });
+  } catch (_) {
+    if (imagePath != null) await _deleteManagedImage(imagePath);
+    rethrow;
+  }
   final created = s
       .rows('workout_templates')
       .where((r) => r['name'] == name.trim() && r['created'] == createdAt)
       .lastOrNull;
+  if (created == null && imagePath != null) {
+    await _deleteManagedImage(imagePath);
+  } else if (imagePath != null) {
+    await _acknowledgeImageAttachment(c, imagePath);
+  }
   if (created != null && assignedWeekday != null) {
     await s.write((t) async {
       await t.delete('workout_schedule',
@@ -158,13 +529,35 @@ Future<void> createExercise(BuildContext c, Store s) async {
   if (unit == null || !c.mounted) return;
   final muscle = await choose(c, 'Muscle group', workoutMuscleGroups);
   if (muscle == null || !c.mounted) return;
-  await s.save('exercise_catalog', {
-    'name': name.trim(),
-    'equipment': equipment.trim(),
-    'unit': unit,
-    'muscle_group': muscle,
-    'archived': 0,
-  });
+  final imagePath = await _optionalNewImage(c, 'Exercise');
+  if (!c.mounted) {
+    if (imagePath != null) await _deleteManagedImage(imagePath);
+    return;
+  }
+  try {
+    await s.save('exercise_catalog', {
+      'name': name.trim(),
+      'equipment': equipment.trim(),
+      'unit': unit,
+      'muscle_group': muscle,
+      'archived': 0,
+      'image_asset': imagePath ?? '',
+    });
+  } catch (_) {
+    if (imagePath != null) await _deleteManagedImage(imagePath);
+    rethrow;
+  }
+  final created = s
+      .rows('exercise_catalog')
+      .where((row) =>
+          (row['name'] as String).trim().toLowerCase() ==
+          name.trim().toLowerCase())
+      .lastOrNull;
+  if (created == null) {
+    if (imagePath != null) await _deleteManagedImage(imagePath);
+  } else if (imagePath != null) {
+    await _acknowledgeImageAttachment(c, imagePath);
+  }
 }
 
 Future<int?> _askPositiveInt(BuildContext c, String title, String initial,
@@ -365,6 +758,112 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
   String exerciseQuery = '';
   String muscleFilter = 'All';
   String equipmentFilter = 'All';
+  String? _recoveredImagePath;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!Platform.isAndroid) return;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      _loadRecoveredImage();
+    });
+  }
+
+  Future<void> _loadRecoveredImage() async {
+    if (!mounted) return;
+    try {
+      final path =
+          await Vault.device.invokeMethod<String>('retrieveLostWorkoutImage');
+      if (!mounted || path == null || path.isEmpty) return;
+      final store = ref.read(storeProvider);
+      if (!await File(path).exists() || _imageIsReferenced(store, path)) {
+        await _acknowledgeRecoveredImage(path);
+        return;
+      }
+      setState(() => _recoveredImagePath = path);
+    } on PlatformException catch (error, stackTrace) {
+      debugPrint('XTrack could not retrieve a pending image: '
+          '$error\n$stackTrace');
+    } on MissingPluginException catch (error, stackTrace) {
+      debugPrint('XTrack image recovery bridge is unavailable: '
+          '$error\n$stackTrace');
+    } catch (error, stackTrace) {
+      debugPrint('XTrack image recovery failed: $error\n$stackTrace');
+    }
+  }
+
+  Future<void> _resolveRecoveredImage() async {
+    final path = _recoveredImagePath;
+    if (path == null) return;
+    final exists = await File(path).exists();
+    if (!mounted) return;
+    if (!exists) {
+      await _acknowledgeRecoveredImage(path);
+      if (mounted) {
+        setState(() => _recoveredImagePath = null);
+        message(context, 'The recovered image is no longer available.');
+      }
+      return;
+    }
+    final accepted = await _previewSelectedImage(context, path);
+    if (!accepted || !mounted) return;
+
+    final store = ref.read(storeProvider);
+    final targets = <String, MapEntry<String, int>>{};
+    for (final row in store.rows('workout_templates')) {
+      final label = 'Routine: ${row['name']} (#${row['id']})';
+      targets[label] = MapEntry('workout_templates', row['id'] as int);
+    }
+    for (final row in store.rows('exercise_catalog')) {
+      final label = 'Exercise: ${row['name']} (#${row['id']})';
+      targets[label] = MapEntry('exercise_catalog', row['id'] as int);
+    }
+    final discardLabel = 'Discard recovered image';
+    final choice = await choose(
+      context,
+      'Attach this image to',
+      [...targets.keys, discardLabel],
+    );
+    if (!mounted || choice == null) return;
+    if (choice == discardLabel) {
+      if (await _deleteManagedImage(path) && mounted) {
+        setState(() => _recoveredImagePath = null);
+      } else if (mounted) {
+        message(
+            context, 'Could not discard the recovered image. Please retry.');
+      }
+      return;
+    }
+
+    final target = targets[choice];
+    if (target == null) return;
+    final table = target.key;
+    final id = target.value;
+    final record =
+        store.rows(table).where((row) => row['id'] == id).firstOrNull;
+    if (record == null) {
+      message(context, 'That routine or exercise is no longer available.');
+      return;
+    }
+    final column =
+        table == 'workout_templates' ? 'banner_asset' : 'image_asset';
+    final oldPath = record[column] as String?;
+    await store.change(table, id, {column: path});
+    if (!store
+        .rows(table)
+        .any((row) => row['id'] == id && row[column] == path)) {
+      throw StateError('The recovered image could not be attached.');
+    }
+    if (!await _acknowledgeRecoveredImage(path)) {
+      message(
+          context,
+          'Image attached, but recovery could not be acknowledged. '
+          'Reopen Gym to finish recovery.');
+      return;
+    }
+    if (mounted) setState(() => _recoveredImagePath = null);
+    await _deleteImageWhenUnused(store, oldPath);
+  }
 
   @override
   Widget build(BuildContext c) {
@@ -570,6 +1069,17 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
       ..sort((a, b) => (b['ended'] as int).compareTo(a['ended'] as int));
 
     return feed([
+      if (_recoveredImagePath != null)
+        panel(c, [
+          heading('Image saved from a previous selection'),
+          const Text('Preview it, then attach it to a routine or exercise.'),
+          const SizedBox(height: 8),
+          FilledButton.tonalIcon(
+            onPressed: () => guard(c, _resolveRecoveredImage),
+            icon: const Icon(Icons.image_outlined),
+            label: const Text('Review recovered image'),
+          ),
+        ]),
       Padding(
         padding: const EdgeInsets.only(bottom: 12),
         child: SingleChildScrollView(
@@ -621,12 +1131,45 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
           for (final e in visibleExercises)
             ListTile(
               contentPadding: EdgeInsets.zero,
-              leading: const CircleAvatar(
-                  child: Icon(Icons.fitness_center, size: 18)),
+              leading: workoutImageThumbnail(e['image_asset']),
               title: Text(e['name']),
               subtitle: Text(
                   '${e['muscle_group'] ?? 'General'} · ${e['equipment'].toString().isEmpty ? 'Exercise' : e['equipment']}'),
-              trailing: const Icon(Icons.chevron_right),
+              trailing: PopupMenuButton<String>(
+                tooltip: 'Exercise options',
+                onSelected: (value) => guard(c, () async {
+                  if (value == 'progress') {
+                    await open<void>(c, ExerciseProgress(e['id']));
+                  } else if (value == 'gallery' || value == 'camera') {
+                    await _saveImageForRecord(
+                      c,
+                      s,
+                      table: 'exercise_catalog',
+                      id: e['id'],
+                      column: 'image_asset',
+                      camera: value == 'camera',
+                    );
+                  } else if (value == 'remove') {
+                    await _removeImageFromRecord(
+                      s,
+                      table: 'exercise_catalog',
+                      id: e['id'],
+                      column: 'image_asset',
+                    );
+                  }
+                }),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                      value: 'progress', child: Text('View progress')),
+                  const PopupMenuItem(
+                      value: 'gallery', child: Text('Choose image')),
+                  const PopupMenuItem(
+                      value: 'camera', child: Text('Take photo')),
+                  if ((e['image_asset'] as String? ?? '').isNotEmpty)
+                    const PopupMenuItem(
+                        value: 'remove', child: Text('Remove image')),
+                ],
+              ),
               onTap: () => open<void>(c, ExerciseProgress(e['id'])),
             ),
         ]),
@@ -777,7 +1320,7 @@ class WorkoutSchedulePage extends ConsumerWidget {
                 in s.rows('exercise_catalog').where((e) => e['archived'] == 0))
               ListTile(
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.fitness_center, color: green),
+                  leading: workoutImageThumbnail(e['image_asset']),
                   title: Text(e['name']),
                   subtitle: Text(
                       '${e['equipment'].isEmpty ? 'Exercise' : e['equipment']} · ${e['unit']}'),
@@ -826,26 +1369,30 @@ class WorkoutPlanPage extends ConsumerWidget {
                       padding: const EdgeInsets.all(8),
                       child: PopupMenuButton<String>(
                         tooltip: 'Routine image',
-                        onSelected: (v) async {
-                          if (v == 'replace') {
-                            final image = await pickWorkoutBanner(c);
-                            if (image != null)
-                              await s.change('workout_templates', templateId,
-                                  {'banner_asset': image});
-                          } else if (v == 'camera') {
-                            final image = await takeWorkoutBanner(c);
-                            if (image != null)
-                              await s.change('workout_templates', templateId,
-                                  {'banner_asset': image});
+                        onSelected: (v) => guard(c, () async {
+                          if (v == 'replace' || v == 'camera') {
+                            await _saveImageForRecord(
+                              c,
+                              s,
+                              table: 'workout_templates',
+                              id: templateId,
+                              column: 'banner_asset',
+                              camera: v == 'camera',
+                            );
                           } else if (v == 'remove') {
-                            await s.change('workout_templates', templateId,
-                                {'banner_asset': ''});
+                            await _removeImageFromRecord(
+                              s,
+                              table: 'workout_templates',
+                              id: templateId,
+                              column: 'banner_asset',
+                            );
                           } else if (v == 'open') {
-                            if (c.mounted)
+                            if (c.mounted) {
                               await openWorkoutImage(
                                   c, template['banner_asset']);
+                            }
                           }
-                        },
+                        }),
                         itemBuilder: (_) => [
                           const PopupMenuItem(
                               value: 'open', child: Text('Open fullscreen')),
@@ -1182,13 +1729,30 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
   }
 
   Future<void> _changeBanner(Store s, RowData session) async {
-    final asset = await pickWorkoutBanner(context);
-    if (asset == null || !mounted) return;
-    await s
-        .change('workout_sessions', widget.sessionId, {'banner_asset': asset});
+    final oldSessionPath = session['banner_asset'] as String?;
+    await _saveImageForRecord(
+      context,
+      s,
+      table: 'workout_sessions',
+      id: widget.sessionId,
+      column: 'banner_asset',
+      camera: false,
+    );
+    final sessionPath = s
+        .rows('workout_sessions')
+        .where((row) => row['id'] == widget.sessionId)
+        .firstOrNull?['banner_asset'];
+    if (sessionPath == null || sessionPath == oldSessionPath) return;
     final templateId = session['template'] as int?;
-    if (templateId != null)
-      await s.change('workout_templates', templateId, {'banner_asset': asset});
+    if (templateId == null) return;
+    final oldTemplatePath = s
+        .rows('workout_templates')
+        .where((row) => row['id'] == templateId)
+        .firstOrNull?['banner_asset'] as String?;
+    await s.change('workout_templates', templateId, {
+      'banner_asset': sessionPath,
+    });
+    await _deleteImageWhenUnused(s, oldTemplatePath);
   }
 
   @override
@@ -1316,8 +1880,9 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
             Padding(
                 padding: const EdgeInsets.all(8),
                 child: FilledButton.tonalIcon(
-                    onPressed:
-                        finished ? null : () => _changeBanner(s, session),
+                    onPressed: finished
+                        ? null
+                        : () => guard(c, () => _changeBanner(s, session)),
                     icon: const Icon(Icons.upload_file_outlined),
                     label: const Text('Upload banner')))
           ]),
@@ -1344,6 +1909,19 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
         ]),
         if (exercise != null)
           panel(c, [
+            if ((exercise['image_asset'] as String? ?? '').isNotEmpty) ...[
+              GestureDetector(
+                onTap: () => open<void>(
+                  c,
+                  WorkoutImageViewer(
+                    exercise['image_asset'],
+                    title: 'Exercise image',
+                  ),
+                ),
+                child: workoutBanner(exercise['image_asset']),
+              ),
+              const SizedBox(height: 8),
+            ],
             heading(exercise['name'],
                 action: IconButton(
                     tooltip: 'Exercise progress',
@@ -1690,7 +2268,52 @@ class ExerciseProgress extends ConsumerWidget {
         '${exercise['name']} progress',
         feed([
           panel(c, [
-            heading('Weight over completed sessions'),
+            if ((exercise['image_asset'] as String? ?? '').isNotEmpty) ...[
+              GestureDetector(
+                onTap: () => open<void>(
+                    c,
+                    WorkoutImageViewer(
+                      exercise['image_asset'],
+                      title: 'Exercise image',
+                    )),
+                child: workoutBanner(exercise['image_asset']),
+              ),
+              const SizedBox(height: 8),
+            ],
+            heading(
+              'Weight over completed sessions',
+              action: PopupMenuButton<String>(
+                tooltip: 'Exercise image',
+                onSelected: (value) => guard(c, () async {
+                  if (value == 'gallery' || value == 'camera') {
+                    await _saveImageForRecord(
+                      c,
+                      s,
+                      table: 'exercise_catalog',
+                      id: exerciseId,
+                      column: 'image_asset',
+                      camera: value == 'camera',
+                    );
+                  } else if (value == 'remove') {
+                    await _removeImageFromRecord(
+                      s,
+                      table: 'exercise_catalog',
+                      id: exerciseId,
+                      column: 'image_asset',
+                    );
+                  }
+                }),
+                itemBuilder: (_) => [
+                  const PopupMenuItem(
+                      value: 'gallery', child: Text('Choose image')),
+                  const PopupMenuItem(
+                      value: 'camera', child: Text('Take photo')),
+                  if ((exercise['image_asset'] as String? ?? '').isNotEmpty)
+                    const PopupMenuItem(
+                        value: 'remove', child: Text('Remove image')),
+                ],
+              ),
+            ),
             if (points.isEmpty)
               note('Complete a workout with this exercise to start the chart.'),
             if (points.isNotEmpty)

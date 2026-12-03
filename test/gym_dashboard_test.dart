@@ -1,9 +1,33 @@
+import 'dart:convert';
+import 'dart:io';
+
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:xtrack/core/metrics.dart';
 import 'package:xtrack/core/store.dart';
+import 'package:xtrack/core/vault.dart';
 import 'package:xtrack/main.dart';
+
+class _ImageTestStore extends Store {
+  @override
+  Future<void> change(String table, int id, RowData fields) async {
+    final row = rows(table).firstWhere((value) => value['id'] == id);
+    row.addAll(fields);
+    notifyListeners();
+  }
+}
+
+Future<String> _writeTestImage(Directory directory, String name) async {
+  final path = '${directory.path}${Platform.pathSeparator}$name.png';
+  await File(path).writeAsBytes(
+    base64Decode(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGNQaPj/HwAFAgKfdqhGyQAAAABJRU5ErkJggg==',
+    ),
+  );
+  return path;
+}
 
 void main() {
   Future<void> pumpGym(WidgetTester tester, Store store) async {
@@ -170,6 +194,137 @@ void main() {
     await tester.pump();
     expect(find.text('Workout summary'), findsOneWidget);
     expect(find.text('Session totals'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('exercise image picker supports preview cancellation',
+      (tester) async {
+    final directory = (await tester
+        .runAsync(() => Directory.systemTemp.createTemp('xtrack-image-')))!;
+    addTearDown(() async {
+      await tester.runAsync(() => directory.delete(recursive: true));
+    });
+    final imagePath =
+        (await tester.runAsync(() => _writeTestImage(directory, 'exercise')))!;
+
+    final store = _ImageTestStore()
+      ..data = {
+        for (final table in tables) table: <RowData>[],
+        'exercise_catalog': [
+          {
+            'id': 5,
+            'name': 'Bench Press',
+            'equipment': 'Barbell',
+            'unit': 'kg',
+            'muscle_group': 'Chest',
+            'archived': 0,
+            'image_asset': '',
+          }
+        ],
+      };
+    var acknowledged = false;
+    var deleted = false;
+    var pickerRequests = 0;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(Vault.device, (call) async {
+      if (call.method == 'pickWorkoutImage') {
+        pickerRequests++;
+        return imagePath;
+      }
+      if (call.method == 'acknowledgeRecoveredWorkoutImage') {
+        acknowledged = true;
+        return true;
+      }
+      if (call.method == 'deleteWorkoutImage') {
+        deleted = true;
+        return true;
+      }
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(Vault.device, null));
+
+    await pumpGym(tester, store);
+    await tester.tap(find.text('Exercises'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Exercise options'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Choose image'));
+      await Future<void>.delayed(const Duration(seconds: 1));
+    });
+    await tester.pump();
+    expect(pickerRequests, 1);
+    expect(find.text('Preview image'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(store.rows('exercise_catalog').single['image_asset'], '');
+    expect(deleted, isTrue);
+    expect(acknowledged, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('camera permission denial can be retried', (tester) async {
+    final directory = (await tester
+        .runAsync(() => Directory.systemTemp.createTemp('xtrack-camera-')))!;
+    addTearDown(() async {
+      await tester.runAsync(() => directory.delete(recursive: true));
+    });
+    final imagePath =
+        (await tester.runAsync(() => _writeTestImage(directory, 'camera')))!;
+
+    final store = _ImageTestStore()
+      ..data = {
+        for (final table in tables) table: <RowData>[],
+        'exercise_catalog': [
+          {
+            'id': 5,
+            'name': 'Bench Press',
+            'equipment': 'Barbell',
+            'unit': 'kg',
+            'muscle_group': 'Chest',
+            'archived': 0,
+            'image_asset': '',
+          }
+        ],
+      };
+    var cameraRequests = 0;
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(Vault.device, (call) async {
+      if (call.method == 'takeWorkoutImage') {
+        cameraRequests++;
+        if (cameraRequests == 1) {
+          throw PlatformException(code: 'camera_permission_denied');
+        }
+        return imagePath;
+      }
+      if (call.method == 'acknowledgeRecoveredWorkoutImage') return true;
+      if (call.method == 'deleteWorkoutImage') return true;
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(Vault.device, null));
+
+    await pumpGym(tester, store);
+    await tester.tap(find.text('Exercises'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Exercise options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Take photo'));
+    await tester.pumpAndSettle();
+    expect(find.text('Camera permission required'), findsOneWidget);
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Retry'));
+      await Future<void>.delayed(const Duration(seconds: 1));
+    });
+    await tester.pump();
+    expect(find.text('Preview image'), findsOneWidget);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+
+    expect(cameraRequests, 2);
+    expect(store.rows('exercise_catalog').single['image_asset'], '');
     expect(tester.takeException(), isNull);
   });
 }

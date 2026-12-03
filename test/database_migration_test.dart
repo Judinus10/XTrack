@@ -353,6 +353,11 @@ void main() {
         expect(routine['description'], '');
         expect(routine['muscle_groups'], '');
         expect(routine['estimated_minutes'], 0);
+        final legacyExercise = (await upgraded
+                .query('exercise_catalog', where: 'id=?', whereArgs: [5]))
+            .single;
+        expect(legacyExercise['name'], 'Legacy custom exercise');
+        expect(legacyExercise['image_asset'], '');
         expect(await upgraded.query('workout_schedule'), isEmpty);
         final plan = (await upgraded.query('template_exercises')).single;
         expect(plan['position'], 2);

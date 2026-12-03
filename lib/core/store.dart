@@ -47,7 +47,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 12;
+const schemaVersion = 13;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -217,7 +217,8 @@ class Store extends ChangeNotifier {
       'unit',
       'guide_asset',
       'archived',
-      'muscle_group'
+      'muscle_group',
+      'image_asset'
     ],
     'workout_templates': [
       'id',
@@ -1180,7 +1181,8 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12].contains(backup['version']))
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+                .contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
         if (backup['version'] == 3 && records is Map) {
