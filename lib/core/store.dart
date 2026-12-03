@@ -106,7 +106,7 @@ class Store extends ChangeNotifier {
       if (v == 10) {
         await _migrateWorkoutTables(db);
       } else {
-        await _applyAsset(db, v);
+        await _applyAsset(db, v, repairOnly: v == 9 && to >= 14);
       }
     }
     if (from < 8 && to >= 8) await _migrateWorkoutSchedule(db);
@@ -364,10 +364,10 @@ class Store extends ChangeNotifier {
             .map((row) => row['name'] as String)
             .toSet();
     if (!tables.every(existingTables.contains)) return true;
-    final views = (await db
-            .rawQuery("SELECT name FROM sqlite_master WHERE type='view'"))
-        .map((row) => row['name'] as String)
-        .toSet();
+    final views =
+        (await db.rawQuery("SELECT name FROM sqlite_master WHERE type='view'"))
+            .map((row) => row['name'] as String)
+            .toSet();
     if (!views.contains('ledger_entries')) return true;
 
     final requirements = [
@@ -378,13 +378,15 @@ class Store extends ChangeNotifier {
         (await db.rawQuery('SELECT sqlite_version() AS version'))
             .single['version'] as String;
     final versionParts = sqliteVersion.split('.').map(int.parse).toList();
-    final supportsTableValuedPragmas = versionParts[0] > 3 ||
-        (versionParts[0] == 3 && versionParts[1] >= 16);
+    final supportsTableValuedPragmas =
+        versionParts[0] > 3 || (versionParts[0] == 3 && versionParts[1] >= 16);
     if (supportsTableValuedPragmas) {
       final values = List.filled(requirements.length, '(?,?)').join(',');
       final arguments = [
-        for (final requirement in requirements)
-          ...[requirement.$1, requirement.$2]
+        for (final requirement in requirements) ...[
+          requirement.$1,
+          requirement.$2
+        ]
       ];
       final missingColumns = await db.rawQuery('''
         WITH required(table_name,column_name) AS (VALUES $values)
@@ -397,10 +399,10 @@ class Store extends ChangeNotifier {
       if (missingColumns.isNotEmpty) return true;
     } else {
       for (final entry in _requiredColumns.entries) {
-        final columns = (await db
-                .rawQuery('PRAGMA table_info(${_quoted(entry.key)})'))
-            .map((row) => (row['name'] as String).toLowerCase())
-            .toSet();
+        final columns =
+            (await db.rawQuery('PRAGMA table_info(${_quoted(entry.key)})'))
+                .map((row) => (row['name'] as String).toLowerCase())
+                .toSet();
         if (!entry.value
             .every((column) => columns.contains(column.toLowerCase()))) {
           return true;
@@ -1192,7 +1194,7 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14]
                 .contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
@@ -1232,9 +1234,10 @@ class Store extends ChangeNotifier {
             records[name] = [];
           }
         }
-        if (backup['version'] < 8 && records is Map) {
-          records['workout_schedule'] = [];
-        }
+        final legacySchedule = backup['version'] < 8 &&
+            records is Map &&
+            !records.containsKey('workout_schedule');
+        if (legacySchedule) records['workout_schedule'] = [];
         if (records is! Map || tables.any((name) => records[name] is! List)) {
           throw const FormatException('Backup is missing a record group');
         }
@@ -1259,6 +1262,8 @@ class Store extends ChangeNotifier {
             await t.insert(name, Map<String, Object?>.from(row));
           }
         }
+        if (legacySchedule) await _migrateWorkoutSchedule(t);
+        await _seedExerciseCatalog(t);
         if ((await t.rawQuery('PRAGMA foreign_key_check')).isNotEmpty)
           throw const FormatException('Invalid relationships');
       }, reschedule: true);
@@ -1273,5 +1278,6 @@ class Store extends ChangeNotifier {
             .where((s) => s.startsWith('INSERT '))) {
           await t.execute(stmt);
         }
+        await _seedExerciseCatalog(t);
       }, reschedule: true);
 }

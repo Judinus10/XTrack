@@ -1,7 +1,9 @@
 part of 'store.dart';
 
-String exerciseNameKey(String name) =>
-    name.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]+'), ' ').trim();
+String exerciseNameKey(String name) => name
+    .toLowerCase()
+    .replaceAll(RegExp(r'[^\p{L}\p{N}]+', unicode: true), ' ')
+    .trim();
 
 Future<void> _seedExerciseCatalog(DatabaseExecutor db) async {
   final asset = await rootBundle.loadString('assets/exercise_catalog.json');

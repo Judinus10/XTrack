@@ -9,21 +9,6 @@ const workoutDayNames = [
   'Saturday',
   'Sunday'
 ];
-const workoutMuscleGroups = [
-  'Chest',
-  'Back',
-  'Shoulders',
-  'Biceps',
-  'Triceps',
-  'Forearms',
-  'Quadriceps',
-  'Hamstrings',
-  'Glutes',
-  'Calves',
-  'Abdominals',
-  'Cardio',
-  'General',
-];
 String workoutDayName(int day) =>
     workoutDayNames[(day - 1).clamp(0, 6).toInt()];
 
@@ -476,88 +461,27 @@ Future<RowData?> createWorkoutRoutine(BuildContext c, Store s,
     if (imagePath != null) await _deleteManagedImage(imagePath);
     return null;
   }
-  final createdAt = DateTime.now().millisecondsSinceEpoch;
+  late int id;
   try {
-    await s.save('workout_templates', {
-      'name': name.trim(),
-      'weekday': assignedWeekday,
-      'banner_asset': imagePath ?? '',
-      'created': createdAt,
-      'description': '',
-      'muscle_groups': '',
-      'estimated_minutes': 0,
-    });
-  } catch (_) {
-    if (imagePath != null) await _deleteManagedImage(imagePath);
-    rethrow;
-  }
-  final created = s
-      .rows('workout_templates')
-      .where((r) => r['name'] == name.trim() && r['created'] == createdAt)
-      .lastOrNull;
-  if (created == null && imagePath != null) {
-    await _deleteManagedImage(imagePath);
-  } else if (imagePath != null) {
-    await _acknowledgeImageAttachment(c, imagePath);
-  }
-  if (created != null && assignedWeekday != null) {
     await s.write((t) async {
-      await t.delete('workout_schedule',
-          where: 'weekday=?', whereArgs: [assignedWeekday]);
-      await t.insert('workout_schedule', {
-        'weekday': assignedWeekday,
-        'template': created['id'],
-        'rest': 0,
+      id = await t.insert('workout_templates', {
+        'name': name.trim(),
+        'banner_asset': imagePath ?? '',
+        'created': DateTime.now().millisecondsSinceEpoch,
       });
-    });
-  }
-  return created;
-}
-
-Future<void> createExercise(BuildContext c, Store s) async {
-  final name = await prompt(c, 'Exercise name');
-  if (name == null || name.trim().isEmpty || !c.mounted) return;
-  if (s.rows('exercise_catalog').any((e) =>
-      (e['name'] as String).trim().toLowerCase() ==
-      name.trim().toLowerCase())) {
-    message(c, 'That exercise is already in your library.');
-    return;
-  }
-  final equipment = await prompt(c, 'Equipment (optional)');
-  if (equipment == null || !c.mounted) return;
-  final unit = await choose(c, 'Weight unit', ['kg', 'lb', 'bodyweight']);
-  if (unit == null || !c.mounted) return;
-  final muscle = await choose(c, 'Muscle group', workoutMuscleGroups);
-  if (muscle == null || !c.mounted) return;
-  final imagePath = await _optionalNewImage(c, 'Exercise');
-  if (!c.mounted) {
-    if (imagePath != null) await _deleteManagedImage(imagePath);
-    return;
-  }
-  try {
-    await s.save('exercise_catalog', {
-      'name': name.trim(),
-      'equipment': equipment.trim(),
-      'unit': unit,
-      'muscle_group': muscle,
-      'archived': 0,
-      'image_asset': imagePath ?? '',
+      if (assignedWeekday != null) {
+        await _setWorkoutDay(t, assignedWeekday, templateId: id);
+      }
     });
   } catch (_) {
     if (imagePath != null) await _deleteManagedImage(imagePath);
     rethrow;
   }
-  final created = s
-      .rows('exercise_catalog')
-      .where((row) =>
-          (row['name'] as String).trim().toLowerCase() ==
-          name.trim().toLowerCase())
-      .lastOrNull;
-  if (created == null) {
-    if (imagePath != null) await _deleteManagedImage(imagePath);
-  } else if (imagePath != null) {
-    await _acknowledgeImageAttachment(c, imagePath);
-  }
+  if (imagePath != null) await _acknowledgeImageAttachment(c, imagePath);
+  return s
+      .rows('workout_templates')
+      .where((row) => row['id'] == id)
+      .firstOrNull;
 }
 
 Future<int?> _askPositiveInt(BuildContext c, String title, String initial,
@@ -572,53 +496,31 @@ Future<int?> _askPositiveInt(BuildContext c, String title, String initial,
 
 Future<void> addExerciseToWorkout(
     BuildContext c, Store s, RowData template) async {
-  var available =
-      s.rows('exercise_catalog').where((e) => e['archived'] == 0).toList();
-  if (available.isEmpty) {
-    if (await confirm(c, 'Create an exercise first?',
-            'Add each exercise to your library once, then reuse it in your weekly workouts.') &&
-        c.mounted) {
-      await createExercise(c, s);
-      available =
-          s.rows('exercise_catalog').where((e) => e['archived'] == 0).toList();
-    }
-  }
-  if (available.isEmpty || !c.mounted) return;
-  final labels = available
-      .map((e) =>
-          '${e['name']} · ${e['equipment'].toString().isEmpty ? e['unit'] : e['equipment']}')
-      .toList();
-  final selected = await choose(c, 'Choose an exercise', labels);
-  if (selected == null || !c.mounted) return;
-  final exercise = available[labels.indexOf(selected)];
-  if (s.rows('template_exercises').any((r) =>
-      r['template'] == template['id'] && r['exercise'] == exercise['id'])) {
-    message(c, 'That exercise is already in this workout.');
-    return;
-  }
-  final sets = await _askPositiveInt(c, 'Sets', '3', max: 20);
-  if (sets == null || !c.mounted) return;
-  final reps = await _askPositiveInt(c, 'Reps per set', '10');
-  if (reps == null || !c.mounted) return;
-  final unit = exercise['unit'] as String;
-  final loadText = unit == 'bodyweight'
-      ? '0'
-      : await prompt(c, 'Starting weight ($unit)', initial: '0');
-  if (loadText == null || !c.mounted) return;
-  final load = unit == 'bodyweight' ? 0 : minor(loadText);
-  if (load == null || load < 0)
-    throw StateError('Enter a valid non-negative weight.');
-  final position = s
+  final templateId = template['id'];
+  final excluded = s
       .rows('template_exercises')
-      .where((r) => r['template'] == template['id'])
-      .length;
-  await s.save('template_exercises', {
-    'template': template['id'],
-    'exercise': exercise['id'],
-    'position': position,
-    'target_sets': sets,
-    'target_reps': reps,
-    'target_load': load,
+      .where((row) => row['template'] == templateId)
+      .map((row) => row['exercise'] as int)
+      .toSet();
+  final selected = await open<Set<int>>(c, ExerciseLibrary(excluded: excluded));
+  if (selected == null || !c.mounted) return;
+  await s.write((t) async {
+    final existing = await t.query('template_exercises',
+        where: 'template=?', whereArgs: [templateId], orderBy: 'position DESC');
+    var position =
+        existing.isEmpty ? 0 : (existing.first['position'] as int) + 1;
+    final included = existing.map((row) => row['exercise']).toSet();
+    for (final id in selected) {
+      if (!included.add(id)) continue;
+      final active = await t.query('exercise_catalog',
+          columns: ['id'], where: 'id=? AND archived=0', whereArgs: [id]);
+      if (active.isEmpty) continue;
+      await t.insert('template_exercises', {
+        'template': templateId,
+        'exercise': id,
+        'position': position++,
+      });
+    }
   });
 }
 
@@ -635,15 +537,28 @@ Future<void> editWorkoutExercise(BuildContext c, Store s, RowData plan) async {
       await _askPositiveInt(c, 'Reps per set', '${plan['target_reps']}');
   if (reps == null || !c.mounted) return;
   final unit = exercise['unit'] as String;
-  final weight = unit == 'bodyweight'
-      ? 0
-      : minor(await prompt(c, 'Starting weight ($unit)',
-              initial: decimal(plan['target_load'])) ??
-          '');
-  if (weight == null || weight < 0)
+  final load = unit == 'bodyweight'
+      ? decimal(plan['target_load'])
+      : await prompt(c, 'Planned weight ($unit)',
+          initial: decimal(plan['target_load']));
+  if (load == null || !c.mounted) return;
+  final weight = minor(load);
+  if (weight == null || weight < 0) {
     throw StateError('Enter a valid non-negative weight.');
-  await s.change('template_exercises', plan['id'],
-      {'target_sets': sets, 'target_reps': reps, 'target_load': weight});
+  }
+  final restInput = await prompt(c, 'Rest duration in seconds',
+      initial: '${plan['rest_seconds'] ?? 90}');
+  if (restInput == null || !c.mounted) return;
+  final rest = int.tryParse(restInput);
+  if (rest == null || rest < 0) {
+    throw StateError('Enter a non-negative number of seconds.');
+  }
+  await s.change('template_exercises', plan['id'], {
+    'target_sets': sets,
+    'target_reps': reps,
+    'target_load': weight,
+    'rest_seconds': rest,
+  });
 }
 
 Future<void> reorderWorkoutExercises(
@@ -660,26 +575,196 @@ Future<void> reorderWorkoutExercises(
   });
 }
 
-Future<void> editWorkoutDetails(
-    BuildContext c, Store s, RowData template) async {
-  final name = await prompt(c, 'Routine name', initial: template['name']);
-  if (name == null || name.trim().isEmpty || !c.mounted) return;
-  final muscles = await prompt(c, 'Target muscle groups',
-      initial: template['muscle_groups']);
-  if (muscles == null || !c.mounted) return;
-  final description = await prompt(c, 'Description (optional)',
-      initial: template['description']);
-  if (description == null || !c.mounted) return;
-  final minutes = await _askPositiveInt(c, 'Estimated duration (minutes)',
-      '${template['estimated_minutes'] == 0 ? 45 : template['estimated_minutes']}',
-      max: 360);
-  if (minutes == null || !c.mounted) return;
-  await s.change('workout_templates', template['id'], {
-    'name': name.trim(),
-    'muscle_groups': muscles.trim(),
-    'description': description.trim(),
-    'estimated_minutes': minutes,
-  });
+Future<void> _setWorkoutDay(Transaction t, int day,
+    {int? templateId, bool rest = false}) async {
+  await t.delete('workout_schedule', where: 'weekday=?', whereArgs: [day]);
+  if (templateId != null || rest) {
+    await t.insert('workout_schedule', {
+      'weekday': day,
+      'template': templateId,
+      'rest': rest ? 1 : 0,
+    });
+  }
+}
+
+Future<void> editWorkoutDetails(BuildContext c, RowData template) async {
+  await open<void>(c, _RoutineDetailsEditor(template));
+}
+
+class _RoutineDetailsEditor extends ConsumerStatefulWidget {
+  const _RoutineDetailsEditor(this.template);
+  final RowData template;
+
+  @override
+  ConsumerState<_RoutineDetailsEditor> createState() =>
+      _RoutineDetailsEditorState();
+}
+
+class _RoutineDetailsEditorState extends ConsumerState<_RoutineDetailsEditor> {
+  final form = GlobalKey<FormState>();
+  late final TextEditingController name, muscles, description, minutes;
+  late final Set<int> original;
+  late final Set<int> days;
+  bool saving = false;
+
+  @override
+  void initState() {
+    super.initState();
+    final row = widget.template;
+    name = TextEditingController(text: row['name']);
+    muscles = TextEditingController(text: row['muscle_groups']);
+    description = TextEditingController(text: row['description']);
+    minutes = TextEditingController(text: '${row['estimated_minutes'] ?? 0}');
+    original = ref
+        .read(storeProvider)
+        .rows('workout_schedule')
+        .where((schedule) => schedule['template'] == row['id'])
+        .map((schedule) => schedule['weekday'] as int)
+        .toSet();
+    days = {...original};
+  }
+
+  @override
+  void dispose() {
+    name.dispose();
+    muscles.dispose();
+    description.dispose();
+    minutes.dispose();
+    super.dispose();
+  }
+
+  Future<void> _save() async {
+    if (!(form.currentState?.validate() ?? false)) return;
+    final store = ref.read(storeProvider);
+    final id = widget.template['id'] as int;
+    final additions = days.difference(original);
+    final schedule = store.rows('workout_schedule');
+    if (schedule.any((row) => additions.contains(row['weekday']))) {
+      if (!await confirm(context, 'Replace scheduled days?',
+          'The selected routine will replace the existing workouts or rest days on the newly selected weekdays.'))
+        return;
+      if (!mounted) return;
+    }
+    setState(() => saving = true);
+    try {
+      await store.write((t) async {
+        await t.update(
+            'workout_templates',
+            {
+              'name': name.text.trim(),
+              'description': description.text.trim(),
+              'muscle_groups': muscles.text.trim(),
+              'estimated_minutes': int.parse(minutes.text.trim()),
+            },
+            where: 'id=?',
+            whereArgs: [id]);
+        for (final day in original.difference(days)) {
+          await t.delete('workout_schedule',
+              where: 'weekday=? AND template=?', whereArgs: [day, id]);
+        }
+        for (final day in additions) {
+          await _setWorkoutDay(t, day, templateId: id);
+        }
+      });
+      if (mounted) Navigator.pop(context);
+    } finally {
+      if (mounted) setState(() => saving = false);
+    }
+  }
+
+  @override
+  Widget build(BuildContext c) {
+    final store = ref.watch(storeProvider);
+    final id = widget.template['id'] as int;
+    final row = store
+        .rows('workout_templates')
+        .where((row) => row['id'] == id)
+        .firstOrNull;
+    return Scaffold(
+      appBar: AppBar(title: const Text('Edit Routine')),
+      body: Form(
+          key: form,
+          child: ListView(
+            padding: const EdgeInsets.all(16),
+            children: [
+              ListTile(
+                leading: workoutImageThumbnail(row?['banner_asset']),
+                title: const Text('Routine image (optional)'),
+                trailing: PopupMenuButton<String>(
+                  tooltip: 'Edit routine image',
+                  enabled: !saving,
+                  onSelected: (action) => guard(c, () async {
+                    if (action == 'remove') {
+                      await _removeImageFromRecord(store,
+                          table: 'workout_templates',
+                          column: 'banner_asset',
+                          id: id);
+                    } else {
+                      await _saveImageForRecord(c, store,
+                          table: 'workout_templates',
+                          column: 'banner_asset',
+                          id: id,
+                          camera: action == 'camera');
+                    }
+                  }),
+                  itemBuilder: (_) => const [
+                    PopupMenuItem(
+                        value: 'gallery', child: Text('Choose image')),
+                    PopupMenuItem(value: 'camera', child: Text('Take photo')),
+                    PopupMenuItem(value: 'remove', child: Text('Remove image')),
+                  ],
+                ),
+              ),
+              TextFormField(
+                  controller: name,
+                  decoration: const InputDecoration(labelText: 'Routine name'),
+                  validator: (value) => (value ?? '').trim().isEmpty
+                      ? 'Enter a routine name'
+                      : null),
+              TextField(
+                  controller: description,
+                  decoration: const InputDecoration(
+                      labelText: 'Description (optional)'),
+                  maxLines: 3),
+              TextField(
+                  controller: muscles,
+                  decoration: const InputDecoration(
+                      labelText: 'Muscle groups (optional)')),
+              TextFormField(
+                  controller: minutes,
+                  decoration:
+                      const InputDecoration(labelText: 'Estimated minutes'),
+                  keyboardType: TextInputType.number,
+                  validator: (value) {
+                    final estimate = int.tryParse(value?.trim() ?? '');
+                    return estimate == null || estimate < 0
+                        ? 'Enter zero or more minutes'
+                        : null;
+                  }),
+              const SizedBox(height: 12),
+              heading('Assigned weekdays'),
+              Wrap(spacing: 6, children: [
+                for (var day = 1; day <= 7; day++)
+                  FilterChip(
+                      label: Text(workoutDayName(day)),
+                      selected: days.contains(day),
+                      onSelected: saving
+                          ? null
+                          : (selected) => setState(() {
+                                if (selected) {
+                                  days.add(day);
+                                } else {
+                                  days.remove(day);
+                                }
+                              })),
+              ]),
+              FilledButton(
+                  onPressed: saving ? null : () => guard(c, _save),
+                  child: const Text('Save Routine')),
+            ],
+          )),
+    );
+  }
 }
 
 Future<void> startWorkout(BuildContext c, Store s, RowData template) async {
@@ -755,9 +840,6 @@ class GymDashboard extends ConsumerStatefulWidget {
 
 class _GymDashboardState extends ConsumerState<GymDashboard> {
   int section = 0;
-  String exerciseQuery = '';
-  String muscleFilter = 'All';
-  String equipmentFilter = 'All';
   String? _recoveredImagePath;
 
   @override
@@ -935,7 +1017,7 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
               Text(muscleText.isEmpty ? 'Custom workout routine' : muscleText),
               const SizedBox(height: 10),
               Text(
-                  '$plans.length exercises · ${workout['estimated_minutes'] as int > 0 ? '${workout['estimated_minutes']} min' : '$setCount sets'}'),
+                  '${plans.length} exercises · ${workout['estimated_minutes'] as int > 0 ? '${workout['estimated_minutes']} min' : '$setCount sets'}'),
               const SizedBox(height: 12),
               SizedBox(
                   width: double.infinity,
@@ -988,6 +1070,12 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
               ]),
             ]),
         ]),
+        ListTile(
+          leading: const Icon(Icons.fitness_center),
+          title: const Text('Workout routines'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: () => open<void>(c, const WorkoutRoutinesPage()),
+        ),
         panel(c, [
           heading('This week’s plan',
               action: link('Schedule',
@@ -1038,141 +1126,78 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
       ]);
     }
 
-    final exercises =
-        s.rows('exercise_catalog').where((r) => r['archived'] == 0).toList();
-    final muscleGroups = exercises
-        .map((e) => e['muscle_group'] as String? ?? 'General')
-        .where((m) => m != 'General')
-        .toSet()
-        .toList()
-      ..sort();
-    final equipmentGroups = exercises
-        .map((e) => (e['equipment'] as String? ?? '').trim())
-        .where((v) => v.isNotEmpty)
-        .toSet()
-        .toList()
-      ..sort();
-    final muscleFilters = ['All', ...muscleGroups];
-    final equipmentFilters = ['All', ...equipmentGroups];
-    final visibleExercises = exercises.where((e) {
-      final name = (e['name'] as String).toLowerCase();
-      final equipment = (e['equipment'] as String? ?? '').trim();
-      final muscle = e['muscle_group'] as String? ?? 'General';
-      return name.contains(exerciseQuery.toLowerCase()) &&
-          (muscleFilter == 'All' || muscle == muscleFilter) &&
-          (equipmentFilter == 'All' || equipment == equipmentFilter);
-    }).toList();
     final history = s
         .rows('workout_sessions')
         .where((r) => r['ended'] != null)
         .toList()
       ..sort((a, b) => (b['ended'] as int).compareTo(a['ended'] as int));
 
-    return feed([
-      if (_recoveredImagePath != null)
-        panel(c, [
-          heading('Image saved from a previous selection'),
-          const Text('Preview it, then attach it to a routine or exercise.'),
-          const SizedBox(height: 8),
-          FilledButton.tonalIcon(
-            onPressed: () => guard(c, _resolveRecoveredImage),
-            icon: const Icon(Icons.image_outlined),
-            label: const Text('Review recovered image'),
-          ),
-        ]),
-      Padding(
-        padding: const EdgeInsets.only(bottom: 12),
-        child: SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: SegmentedButton<int>(
-            segments: const [
-              ButtonSegment(value: 0, label: Text('Workout')),
-              ButtonSegment(value: 1, label: Text('Exercises')),
-              ButtonSegment(value: 2, label: Text('History')),
-              ButtonSegment(value: 3, label: Text('Progress')),
-            ],
-            selected: {section},
-            showSelectedIcon: false,
-            onSelectionChanged: (v) => setState(() => section = v.first),
-          ),
+    final tabs = Padding(
+      padding: const EdgeInsets.only(bottom: 12),
+      child: SingleChildScrollView(
+        scrollDirection: Axis.horizontal,
+        child: SegmentedButton<int>(
+          segments: const [
+            ButtonSegment(value: 0, label: Text('Workout')),
+            ButtonSegment(value: 1, label: Text('Exercises')),
+            ButtonSegment(value: 2, label: Text('History')),
+            ButtonSegment(value: 3, label: Text('Progress')),
+          ],
+          selected: {section},
+          showSelectedIcon: false,
+          onSelectionChanged: (v) => setState(() => section = v.first),
         ),
       ),
-      if (section == 0) workoutSection(),
-      if (section == 1)
-        panel(c, [
-          Text('Exercise library',
-              style:
-                  const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-          const SizedBox(height: 8),
-          Align(
-            alignment: Alignment.centerLeft,
-            child: FilledButton.tonalIcon(
-                onPressed: () => guard(c, () => createExercise(c, s)),
-                icon: const Icon(Icons.add),
-                label: const Text('Create custom exercise')),
-          ),
-          TextField(
-            decoration: const InputDecoration(
-              hintText: 'Search exercises...',
-              prefixIcon: Icon(Icons.search),
-            ),
-            onChanged: (value) => setState(() => exerciseQuery = value.trim()),
-          ),
-          const SizedBox(height: 8),
-          filters(muscleFilters, muscleFilter,
-              (v) => setState(() => muscleFilter = v)),
-          filters(equipmentFilters, equipmentFilter,
-              (v) => setState(() => equipmentFilter = v)),
-          if (exercises.isEmpty)
-            note(
-                'No exercises are available yet. Create a custom exercise to get started.'),
-          if (exercises.isNotEmpty && visibleExercises.isEmpty)
-            note('No exercises match these filters.'),
-          for (final e in visibleExercises)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading: workoutImageThumbnail(e['image_asset']),
-              title: Text(e['name']),
-              subtitle: Text(
-                  '${e['muscle_group'] ?? 'General'} · ${e['equipment'].toString().isEmpty ? 'Exercise' : e['equipment']}'),
-              trailing: PopupMenuButton<String>(
-                tooltip: 'Exercise options',
-                onSelected: (value) => guard(c, () async {
-                  if (value == 'progress') {
-                    await open<void>(c, ExerciseProgress(e['id']));
-                  } else if (value == 'gallery' || value == 'camera') {
-                    await _saveImageForRecord(
-                      c,
-                      s,
-                      table: 'exercise_catalog',
-                      id: e['id'],
-                      column: 'image_asset',
-                      camera: value == 'camera',
-                    );
-                  } else if (value == 'remove') {
-                    await _removeImageFromRecord(
-                      s,
-                      table: 'exercise_catalog',
-                      id: e['id'],
-                      column: 'image_asset',
-                    );
-                  }
-                }),
-                itemBuilder: (_) => [
-                  const PopupMenuItem(
-                      value: 'progress', child: Text('View progress')),
-                  const PopupMenuItem(
-                      value: 'gallery', child: Text('Choose image')),
-                  const PopupMenuItem(
-                      value: 'camera', child: Text('Take photo')),
-                  if ((e['image_asset'] as String? ?? '').isNotEmpty)
-                    const PopupMenuItem(
-                        value: 'remove', child: Text('Remove image')),
-                ],
+    );
+    final navigation = _recoveredImagePath == null
+        ? tabs
+        : Column(children: [
+            panel(c, [
+              heading('Image saved from a previous selection'),
+              const Text(
+                  'Preview it, then attach it to a routine or exercise.'),
+              const SizedBox(height: 8),
+              FilledButton.tonalIcon(
+                onPressed: () => guard(c, _resolveRecoveredImage),
+                icon: const Icon(Icons.image_outlined),
+                label: const Text('Review recovered image'),
               ),
-              onTap: () => open<void>(c, ExerciseProgress(e['id'])),
-            ),
-        ]),
+            ]),
+            tabs,
+          ]);
+    if (section == 1) return ExerciseLibrary(header: navigation);
+    if (section == 3) {
+      final logged =
+          s.rows('workout_sets').map((set) => set['exercise']).toSet();
+      final exercises = s
+          .rows('exercise_catalog')
+          .where((row) => row['archived'] == 0 || logged.contains(row['id']))
+          .toList();
+      return ListView.builder(
+        padding: const EdgeInsets.fromLTRB(16, 8, 16, 32),
+        itemCount: exercises.length + 2,
+        itemBuilder: (c, index) {
+          if (index == 0) return navigation;
+          if (index == 1)
+            return Column(children: [
+              heading('Exercise progress'),
+              if (exercises.isEmpty)
+                note('Progress appears after you complete sets.'),
+            ]);
+          final exercise = exercises[index - 2];
+          return ListTile(
+            leading:
+                const CircleAvatar(child: Icon(Icons.show_chart, size: 18)),
+            title: Text(exercise['name']),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () => open<void>(c, ExerciseProgress(exercise['id'])),
+          );
+        },
+      );
+    }
+    return feed([
+      navigation,
+      if (section == 0) workoutSection(),
       if (section == 2)
         panel(c, [
           heading('Workout history'),
@@ -1199,22 +1224,44 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
               );
             }),
         ]),
-      if (section == 3)
-        panel(c, [
-          heading('Exercise progress'),
-          if (exercises.isEmpty)
-            note('Progress appears after you complete sets.'),
-          for (final e in exercises)
-            ListTile(
-              contentPadding: EdgeInsets.zero,
-              leading:
-                  const CircleAvatar(child: Icon(Icons.show_chart, size: 18)),
-              title: Text(e['name']),
-              trailing: const Icon(Icons.chevron_right),
-              onTap: () => open<void>(c, ExerciseProgress(e['id'])),
-            ),
-        ]),
     ]);
+  }
+}
+
+class WorkoutRoutinesPage extends ConsumerWidget {
+  const WorkoutRoutinesPage({super.key});
+
+  @override
+  Widget build(BuildContext c, WidgetRef ref) {
+    final s = ref.watch(storeProvider);
+    final routines = s.rows('workout_templates');
+    return Scaffold(
+      appBar: AppBar(title: const Text('Workout routines')),
+      body: routines.isEmpty
+          ? const Center(child: Text('Create your first workout routine.'))
+          : ListView.builder(
+              itemCount: routines.length,
+              itemBuilder: (c, index) {
+                final routine = routines[index];
+                return ListTile(
+                  leading: workoutImageThumbnail(routine['banner_asset']),
+                  title: Text(routine['name']),
+                  trailing: const Icon(Icons.chevron_right),
+                  onTap: () => open<void>(c, WorkoutPlanPage(routine['id'])),
+                );
+              },
+            ),
+      floatingActionButton: FloatingActionButton.extended(
+        onPressed: () => guard(c, () async {
+          final routine = await createWorkoutRoutine(c, s);
+          if (routine != null && c.mounted) {
+            await open<void>(c, WorkoutPlanPage(routine['id']));
+          }
+        }),
+        icon: const Icon(Icons.add),
+        label: const Text('Create routine'),
+      ),
+    );
   }
 }
 
@@ -1267,68 +1314,48 @@ class WorkoutSchedulePage extends ConsumerWidget {
                           ? 'Tap to assign a routine'
                           : '$count ${count == 1 ? 'exercise' : 'exercises'}'),
                   trailing: const Icon(Icons.chevron_right),
-                  onTap: () async {
+                  onTap: () => guard(c, () async {
                     final routines = s.rows('workout_templates').toList();
-                    String label(RowData r) => '${r['name']} (#${r['id']})';
-                    final options = <String>[
-                      'Rest',
+                    final choice = await choose(c, workoutDayName(day), [
+                      if (routines.isNotEmpty)
+                        template == null ? 'Assign routine' : 'Replace routine',
+                      if (template != null) 'Edit assigned routine',
+                      if (schedule != null) 'Remove assignment',
+                      'Mark as rest day',
                       'Create new routine',
-                      ...routines.map(label)
-                    ];
-                    final choice = await choose(
-                        c, 'Assign ${workoutDayName(day)}', options);
+                    ]);
                     if (choice == null || !c.mounted) return;
-                    if (choice == 'Rest') {
-                      await s.write((t) async {
-                        await t.delete('workout_schedule',
-                            where: 'weekday=?', whereArgs: [day]);
-                        await t.insert('workout_schedule',
-                            {'weekday': day, 'template': null, 'rest': 1});
-                      });
-                    } else if (choice == 'Create new routine') {
-                      final created = await createWorkoutRoutine(c, s,
-                          assignedWeekday: day);
-                      if (created != null && c.mounted)
-                        await open<void>(c, WorkoutPlanPage(created['id']));
-                    } else {
-                      final selected =
-                          routines.firstWhere((r) => label(r) == choice);
-                      await s.write((t) async {
-                        await t.delete('workout_schedule',
-                            where: 'weekday=?', whereArgs: [day]);
-                        await t.insert('workout_schedule', {
-                          'weekday': day,
-                          'template': selected['id'],
-                          'rest': 0
-                        });
-                      });
+                    switch (choice) {
+                      case 'Mark as rest day':
+                        await s
+                            .write((t) => _setWorkoutDay(t, day, rest: true));
+                      case 'Remove assignment':
+                        await s.write((t) => _setWorkoutDay(t, day));
+                      case 'Edit assigned routine':
+                        if (template != null) {
+                          await open<void>(c, WorkoutPlanPage(template['id']));
+                        }
+                      case 'Create new routine':
+                        final created = await createWorkoutRoutine(c, s,
+                            assignedWeekday: day);
+                        if (created != null && c.mounted) {
+                          await open<void>(c, WorkoutPlanPage(created['id']));
+                        }
+                      default:
+                        final labels = routines
+                            .map((row) => '${row['name']} (#${row['id']})')
+                            .toList();
+                        final selected =
+                            await choose(c, 'Choose routine', labels);
+                        if (selected != null) {
+                          final routine = routines[labels.indexOf(selected)];
+                          await s.write((t) => _setWorkoutDay(t, day,
+                              templateId: routine['id']));
+                        }
                     }
-                  },
+                  }),
                 );
               }),
-          ]),
-          panel(c, [
-            heading('Exercise library',
-                action: FilledButton.tonalIcon(
-                    onPressed: () => createExercise(c, s),
-                    icon: const Icon(Icons.add),
-                    label: const Text('Add'))),
-            if (s.rows('exercise_catalog').isEmpty)
-              note(
-                  'Add your exercises once, then select them in any day’s routine.'),
-            for (final e
-                in s.rows('exercise_catalog').where((e) => e['archived'] == 0))
-              ListTile(
-                  contentPadding: EdgeInsets.zero,
-                  leading: workoutImageThumbnail(e['image_asset']),
-                  title: Text(e['name']),
-                  subtitle: Text(
-                      '${e['equipment'].isEmpty ? 'Exercise' : e['equipment']} · ${e['unit']}'),
-                  trailing: IconButton(
-                      tooltip: 'Progress',
-                      icon: const Icon(Icons.show_chart),
-                      onPressed: () =>
-                          open<void>(c, ExerciseProgress(e['id'])))),
           ]),
         ]));
   }
@@ -1438,9 +1465,9 @@ class WorkoutPlanPage extends ConsumerWidget {
             const SizedBox(height: 8),
             OutlinedButton.icon(
                 onPressed: () =>
-                    guard(c, () => editWorkoutDetails(c, s, template)),
+                    guard(c, () => editWorkoutDetails(c, template)),
                 icon: const Icon(Icons.edit_outlined),
-                label: const Text('Edit routine details')),
+                label: const Text('Edit Routine')),
             FilledButton.icon(
                 onPressed: items.isEmpty
                     ? null
@@ -1454,7 +1481,8 @@ class WorkoutPlanPage extends ConsumerWidget {
           panel(c, [
             heading('Exercise plan',
                 action: FilledButton.tonalIcon(
-                    onPressed: () => addExerciseToWorkout(c, s, template),
+                    onPressed: () =>
+                        guard(c, () => addExerciseToWorkout(c, s, template)),
                     icon: const Icon(Icons.add),
                     label: const Text('Add exercise'))),
             if (items.isEmpty)
@@ -1473,14 +1501,17 @@ class WorkoutPlanPage extends ConsumerWidget {
                     .where((e) => e['id'] == plan['exercise'])
                     .firstOrNull;
                 if (ex == null)
-                  return const SizedBox.shrink(key: ValueKey('missing'));
+                  return SizedBox.shrink(key: ValueKey(plan['id']));
                 final load = ex['unit'] == 'bodyweight'
                     ? 'Bodyweight'
                     : '${decimal(plan['target_load'])} ${ex['unit']}';
                 return ListTile(
                   key: ValueKey(plan['id']),
                   contentPadding: EdgeInsets.zero,
-                  leading: const Icon(Icons.drag_handle),
+                  leading: ReorderableDragStartListener(
+                    index: i,
+                    child: const Icon(Icons.drag_handle),
+                  ),
                   title: Text(ex['name']),
                   subtitle: Text(
                       '${plan['target_sets']} sets × ${plan['target_reps']} reps · $load'),
@@ -1495,7 +1526,7 @@ class WorkoutPlanPage extends ConsumerWidget {
                       itemBuilder: (_) => const [
                             PopupMenuItem(
                                 value: 'edit',
-                                child: Text('Edit sets, reps and weight')),
+                                child: Text('Edit targets and rest')),
                             PopupMenuItem(
                                 value: 'remove', child: Text('Remove exercise'))
                           ]),

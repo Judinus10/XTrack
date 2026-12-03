@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 import 'package:xtrack/core/metrics.dart';
 import 'package:xtrack/core/store.dart';
 import 'package:xtrack/core/vault.dart';
@@ -44,6 +45,169 @@ void main() {
     ));
     await tester.pump();
   }
+
+  testWidgets('exercise selection survives search and excludes existing rows',
+      (tester) async {
+    final store = Store()
+      ..data = {
+        'exercise_catalog': [
+          for (final (id, name) in [
+            (1, 'Bench Press'),
+            (2, 'Cable Row'),
+            (3, 'Squat')
+          ])
+            {'id': id, 'name': name, 'equipment': '', 'archived': 0},
+        ],
+      };
+    Set<int>? result;
+    await tester.pumpWidget(ProviderScope(
+      overrides: [storeProvider.overrideWith((_) => store)],
+      child: MaterialApp(
+          home: Builder(
+              builder: (context) => Scaffold(
+                    body: TextButton(
+                      onPressed: () async {
+                        result = await Navigator.of(context).push<Set<int>>(
+                          MaterialPageRoute(
+                              builder: (_) =>
+                                  const ExerciseLibrary(excluded: {3})),
+                        );
+                      },
+                      child: const Text('Open picker'),
+                    ),
+                  ))),
+    ));
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    expect(find.text('Squat'), findsNothing);
+    await tester.tap(find.text('Bench Press'));
+    await tester.enterText(find.byType(TextField), 'row');
+    await tester.pumpAndSettle();
+    expect(find.text('Bench Press'), findsNothing);
+    await tester.tap(find.text('Cable Row'));
+    await tester.pumpAndSettle();
+    expect(find.text('2 selected'), findsOneWidget);
+    await tester.tap(find.text('Add Selected'));
+    await tester.pumpAndSettle();
+    expect(result, {1, 2});
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'exercise and routine edits keep IDs and save on a compact screen',
+      (tester) async {
+    tester.view.physicalSize = const Size(720, 1400);
+    tester.view.devicePixelRatio = 2;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final store = Store();
+    late int template;
+    await tester.runAsync(() async {
+      sqfliteFfiInit();
+      store.db =
+          await databaseFactoryFfiNoIsolate.openDatabase(inMemoryDatabasePath);
+      await Store.migrate(store.db, 0, schemaVersion);
+      template = await store.db
+          .insert('workout_templates', {'name': 'Push B', 'created': 20});
+      await store.db
+          .insert('workout_schedule', {'weekday': 1, 'template': template});
+      final exercises = await store.db.query('exercise_catalog', limit: 2);
+      for (var i = 0; i < exercises.length; i++) {
+        await store.db.insert('template_exercises', {
+          'template': template,
+          'exercise': exercises[i]['id'],
+          'position': i,
+        });
+      }
+      await store.refresh();
+    });
+    addTearDown(store.db.close);
+    final navigator = GlobalKey<NavigatorState>();
+    await tester.pumpWidget(ProviderScope(
+      overrides: [storeProvider.overrideWith((_) => store)],
+      child: MaterialApp(navigatorKey: navigator, home: const Scaffold()),
+    ));
+
+    Future<void> save(String label) async {
+      FocusManager.instance.primaryFocus?.unfocus();
+      await tester.pumpAndSettle();
+      final button = find.widgetWithText(FilledButton, label);
+      await tester.scrollUntilVisible(button, 250,
+          scrollable: find.byType(Scrollable).first);
+      await tester.pumpAndSettle();
+      if (button.hitTestable().evaluate().isEmpty) {
+        await tester.drag(find.byType(ListView).first, const Offset(0, -200));
+        await tester.pumpAndSettle();
+      }
+      await tester.tap(button.hitTestable());
+      await tester.pump();
+      await tester.pumpAndSettle();
+    }
+
+    navigator.currentState!
+        .push<int>(MaterialPageRoute(builder: (_) => const ExerciseEditor()));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.widgetWithText(TextFormField, 'Exercise name'), 'My press');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 300);
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    await save('Save Exercise');
+    final created = store
+        .rows('exercise_catalog')
+        .singleWhere((row) => row['name'] == 'My press');
+    expect(created['built_in'], 0);
+
+    navigator.currentState!.push<int>(
+        MaterialPageRoute(builder: (_) => ExerciseEditor(exercise: created)));
+    await tester.pumpAndSettle();
+    await tester.enterText(find.widgetWithText(TextFormField, 'Exercise name'),
+        'My incline press');
+    await save('Save Exercise');
+    expect(
+        store
+            .rows('exercise_catalog')
+            .singleWhere((row) => row['id'] == created['id'])['name'],
+        'My incline press');
+
+    navigator.currentState!.push<void>(
+        MaterialPageRoute(builder: (_) => WorkoutPlanPage(template)));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit Routine'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.widgetWithText(TextFormField, 'Routine name'), 'Push B revised');
+    final thursday = find.widgetWithText(FilterChip, 'Thursday');
+    await tester.scrollUntilVisible(thursday, 150,
+        scrollable: find.byType(Scrollable).first);
+    await tester.tap(thursday);
+    await save('Save Routine');
+    expect(
+        store.rows('workout_templates').single,
+        allOf(containsPair('id', template),
+            containsPair('name', 'Push B revised')));
+    expect(store.rows('workout_schedule').map((row) => row['weekday']),
+        unorderedEquals([1, 4]));
+    expect(
+        store
+            .rows('workout_schedule')
+            .every((row) => row['template'] == template),
+        isTrue);
+    await tester.ensureVisible(find.byType(ReorderableListView));
+    final before =
+        store.rows('template_exercises').map((row) => row['id']).toList();
+    tester
+        .widget<ReorderableListView>(find.byType(ReorderableListView))
+        .onReorder(0, 2);
+    await tester.pump();
+    await tester.pumpAndSettle();
+    final updated = [...store.rows('template_exercises')]
+      ..sort((a, b) => (a['position'] as int).compareTo(b['position'] as int));
+    expect(updated.map((row) => row['id']), before.reversed);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('empty Gym dashboard renders on a compact viewport',
       (tester) async {

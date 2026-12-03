@@ -1,3 +1,4 @@
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -64,6 +65,60 @@ void main() {
     factory = databaseFactoryFfi;
   });
 
+  test('v14 catalog keeps legacy IDs, assignments and archived selections',
+      () async {
+    final db = await factory.openDatabase(inMemoryDatabasePath);
+    addTearDown(db.close);
+    await db.execute('PRAGMA foreign_keys=ON');
+    await Store.migrate(db, 0, 13);
+    final legacy = (await db.query('exercise_catalog',
+            where: 'name=?', whereArgs: ['Barbell Bench Press']))
+        .single;
+    final exercise = legacy['id'] as int;
+    await db.update('exercise_catalog',
+        {'unit': 'lb', 'archived': 1, 'image_asset': 'user-bench.webp'},
+        where: 'id=?', whereArgs: [exercise]);
+    final routine = await db
+        .insert('workout_templates', {'name': 'Push B', 'created': 123});
+    await db.insert('template_exercises',
+        {'template': routine, 'exercise': exercise, 'target_load': 8000});
+    await db.insert('workout_schedule', {'weekday': 2, 'template': routine});
+    await db.insert('workout_schedule', {'weekday': 5, 'template': routine});
+
+    await Store.migrate(db, 13, schemaVersion);
+    final imported =
+        await db.query('exercise_catalog', where: 'catalog_key IS NOT NULL');
+    expect(imported, hasLength(368));
+    final bench = imported
+        .singleWhere((row) => row['catalog_key'] == 'flat-barbell-bench-press');
+    expect(bench, containsPair('id', exercise));
+    expect(bench, containsPair('name', 'Barbell Bench Press'));
+    expect(bench, containsPair('unit', 'lb'));
+    expect(bench, containsPair('archived', 1));
+    expect(bench, containsPair('image_asset', 'user-bench.webp'));
+    final chin = imported.singleWhere((row) => row['catalog_key'] == 'chin-up');
+    final regions = jsonDecode(chin['target_regions'] as String) as Map;
+    expect(regions.keys, containsAll(['Back', 'Biceps']));
+    expect((await db.query('template_exercises')).single,
+        containsPair('target_load', 8000));
+    expect((await db.query('template_exercises')).single,
+        containsPair('rest_seconds', 90));
+    expect(await db.query('workout_schedule'), hasLength(2));
+
+    await db.update('exercise_catalog', {'name': 'My bench', 'favourite': 1},
+        where: 'id=?', whereArgs: [exercise]);
+    await Store.repair(db);
+    await Store.migrate(db, schemaVersion, schemaVersion);
+    final reseeded =
+        await db.query('exercise_catalog', where: 'catalog_key IS NOT NULL');
+    expect(reseeded, hasLength(368));
+    expect(reseeded.singleWhere((row) => row['id'] == exercise),
+        containsPair('name', 'My bench'));
+    expect(reseeded.singleWhere((row) => row['id'] == exercise),
+        containsPair('favourite', 1));
+    expect(await db.rawQuery('PRAGMA foreign_key_check'), isEmpty);
+  });
+
   test(
       'fresh install creates the complete schema and body measurement CRUD works',
       () async {
@@ -92,12 +147,11 @@ void main() {
           'Biceps',
           'Triceps',
           'Forearms',
-          'Quadriceps',
-          'Hamstrings',
-          'Glutes',
-          'Calves',
-          'Abdominals',
+          'Legs',
+          'Abs and Core',
           'Cardio',
+          'Full Body',
+          'Mobility',
         ]),
       );
 
