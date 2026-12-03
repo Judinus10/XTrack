@@ -5,6 +5,7 @@ import android.app.Activity
 import android.content.ClipData
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import android.net.Uri
 import android.os.Bundle
 import android.provider.Settings
@@ -45,6 +46,7 @@ class MainActivity : FlutterFragmentActivity() {
             .setMethodCallHandler { call, reply ->
                 when (call.method) {
                     "zone" -> reply.success(TimeZone.getDefault().id)
+                    "applicationId" -> reply.success(applicationContext.packageName)
                     "openAppSettings" -> openAppSettings(reply)
                     "retrieveLostWorkoutImage" ->
                         reply.success(imagePreferences.getString("recoveredImage", null))
@@ -59,11 +61,80 @@ class MainActivity : FlutterFragmentActivity() {
                         val path = call.argument<String>("path")
                         reply.success(path != null && deleteManagedImage(path))
                     }
+                    "readReceipt" -> readReceipt(call.argument<String>("path"), reply)
+                    "restoreReceipt" -> restoreReceipt(call.arguments as? ByteArray, reply)
+                    "shareReport" -> shareReport(
+                        call.argument<String>("name"), call.argument<String>("mime"),
+                        call.argument<ByteArray>("bytes"), reply
+                    )
                     "report", "save", "open", "pickWorkoutImage", "takeWorkoutImage" ->
                         launchFileAction(call, reply)
                     else -> reply.notImplemented()
                 }
             }
+    }
+
+    private fun readReceipt(path: String?, reply: MethodChannel.Result) {
+        try {
+            val directory = File(filesDir, IMAGE_DIRECTORY).canonicalFile
+            val file = path?.let { File(it).canonicalFile }
+            if (file == null || file.parentFile != directory || !file.isFile) {
+                reply.success(null)
+                return
+            }
+            if (file.length() > MAX_BACKUP_RECEIPT_BYTES) {
+                reply.error("receipt_size", "A receipt exceeds the 8 MB backup limit.", null)
+                return
+            }
+            reply.success(file.readBytes())
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not read managed receipt.", error)
+            reply.error("receipt_read", "Could not read a managed receipt.", null)
+        }
+    }
+
+    private fun restoreReceipt(bytes: ByteArray?, reply: MethodChannel.Result) {
+        var file: File? = null
+        try {
+            require(bytes != null && bytes.isNotEmpty() && bytes.size <= MAX_BACKUP_RECEIPT_BYTES)
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            require(bounds.outWidth > 0 && bounds.outHeight > 0)
+            val directory = File(filesDir, IMAGE_DIRECTORY)
+            check(directory.isDirectory || directory.mkdirs())
+            file = File(directory, "receipt-${UUID.randomUUID()}.img")
+            file.writeBytes(bytes)
+            reply.success(file.absolutePath)
+        } catch (error: Exception) {
+            file?.delete()
+            Log.e(TAG, "Could not restore managed receipt.", error)
+            reply.error("receipt_restore", "The backup receipt could not be restored.", null)
+        }
+    }
+
+    private fun shareReport(name: String?, mime: String?, bytes: ByteArray?, reply: MethodChannel.Result) {
+        try {
+            require(name != null && name.matches(Regex("[A-Za-z0-9._-]{1,100}")))
+            require(name != "." && name != "..")
+            require(mime == "text/csv" || mime == "application/pdf")
+            require(bytes != null && bytes.isNotEmpty() && bytes.size <= 32 * 1024 * 1024)
+            val directory = File(cacheDir, "finance_exports/${UUID.randomUUID()}")
+            check(directory.mkdirs())
+            val file = File(directory, name)
+            file.writeBytes(bytes)
+            val uri = FileProvider.getUriForFile(this, "${applicationContext.packageName}.fileprovider", file)
+            val sharing = Intent(Intent.ACTION_SEND).apply {
+                type = mime
+                putExtra(Intent.EXTRA_STREAM, uri)
+                clipData = ClipData.newRawUri("XTrack report", uri)
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            startActivity(Intent.createChooser(sharing, "Share XTrack report"))
+            reply.success(true)
+        } catch (error: Exception) {
+            Log.e(TAG, "Could not open report sharing.", error)
+            reply.error("share_report", "Could not open Android sharing.", null)
+        }
     }
 
     private fun launchFileAction(
@@ -437,6 +508,7 @@ class MainActivity : FlutterFragmentActivity() {
         private const val DOCUMENT_SAVE_REQUEST = 701
         private const val DOCUMENT_OPEN_REQUEST = 702
         private const val IMAGE_PICK_REQUEST = 703
+        private const val MAX_BACKUP_RECEIPT_BYTES = 8 * 1024 * 1024
         private const val CAMERA_CAPTURE_REQUEST = 704
         private const val CAMERA_PERMISSION_REQUEST = 705
         private const val APP_SETTINGS_REQUEST = 706

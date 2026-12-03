@@ -141,12 +141,12 @@ class _SavingsGoalDetail extends ConsumerWidget {
             'Target': s.money(goal['target'], currency: currency),
             'Allocated': s.money(goal['current'], currency: currency),
             'Remaining': s.money(remaining, currency: currency),
-            'Completed': '${(goal['current'] * 100 / goal['target']).round()}%',
+            'Completed': '${_reportPercent(s,goal['current']*100/goal['target'])}',
             if (days > 0 && remaining > 0)
               'Required monthly': s.money((remaining * 30 + days - 1) ~/ days,
                   currency: currency),
-            if (forecast != null) 'Estimated completion': dayKey(forecast),
-            if (goal['emergency'] == 1 && essential > 0)
+            if (!s.privacyMode && forecast != null) 'Estimated completion': dayKey(forecast),
+            if (!s.privacyMode && goal['emergency'] == 1 && essential > 0)
               'Months covered':
                   (goal['current'] / essential).toStringAsFixed(1),
             if (goal['emergency'] == 1 && goal['targetMonths'] != null)
@@ -508,7 +508,7 @@ class _ObligationsPage extends ConsumerWidget {
                 if (row['installment'] > 0)
                   Text(
                       "Expected principal ${s.money(row['installment'], currency: currency)}"),
-                if (row['rate'] > 0)
+                if (!s.privacyMode && row['rate'] > 0)
                   Text("Annual rate ${decimal(row['rate'])}%"),
                 if ((row['notes'] as String).isNotEmpty) note(row['notes']),
                 if (!closed && outstanding > 0)

@@ -160,9 +160,32 @@ extension FinanceStore on Store {
         if (accountCurrency(a) == unit && (!excludeDemo || a['demo'] != 1))
           a['id']: a,
     };
+    final reserved = <Object?, int>{};
+    if (until == null) {
+      for (final goal in rows('goals').where((r) =>
+          r['savingsAccount'] != null && (!excludeDemo || r['demo'] != 1))) {
+        reserved.update(goal['savingsAccount'],
+            (current) => current + (goal['current'] as int),
+            ifAbsent: () => goal['current'] as int);
+      }
+    }
+    final balances = {
+      for (final a in accounts.values) a['id']: a['opening'] as int
+    };
+    for (final entry in ledger) {
+      final id = entry['account_id'];
+      if (balances.containsKey(id) &&
+          (until == null || (entry['day'] as String).compareTo(until) <= 0)) {
+        balances.update(id, (value) => value + (entry['delta'] as int));
+      }
+    }
     for (final account in accounts.values) {
-      final amount = balance(account, until: until);
-      if (isSpendable(account)) available += amount;
+      final amount = balances[account['id']] ?? 0;
+      if (isSpendable(account)) {
+        final allocation =
+            (reserved[account['id']] ?? 0).clamp(0, amount > 0 ? amount : 0);
+        available += amount - allocation;
+      }
       if (amount < 0) {
         liabilities -= amount;
       } else {
@@ -485,8 +508,10 @@ extension FinanceStore on Store {
         totals.update((category, subcategory), (value) => value + amount,
             ifAbsent: () => amount);
 
-    final all = rows('transactions');
-    final byId = {for (final row in all) row['id']: row};
+    late final byId = {for (final row in rows('transactions')) row['id']: row};
+    late final refundOffsets = _refundOffsets(rows('transactions'));
+    final feeSubcategories = <String, int>{};
+
     final feeCategory = rows('categories')
         .where((row) => row['name'] == 'Financial' && row['kind'] == 'Expense')
         .firstOrNull?['id'] as int?;
@@ -495,10 +520,12 @@ extension FinanceStore on Store {
       if (fee != 0) {
         final feeName =
             financeKind(row) == 'Withdrawal' ? 'ATM fees' : 'Bank charges';
-        final sub = rows('finance_subcategories')
-            .where((r) => r['category'] == feeCategory && r['name'] == feeName)
-            .firstOrNull?['id'] as int?;
-        add(feeCategory, sub, fee);
+        final sub = feeSubcategories[feeName] ??= rows('finance_subcategories')
+                .where(
+                    (r) => r['category'] == feeCategory && r['name'] == feeName)
+                .firstOrNull?['id'] as int? ??
+            0;
+        add(feeCategory, sub == 0 ? null : sub, fee);
       }
       final kind = financeKind(row);
       if (kind == 'Expense') {
@@ -509,13 +536,7 @@ extension FinanceStore on Store {
       } else if (kind == 'Refund') {
         final purchase = byId[row['refundOf']];
         if (purchase == null) continue;
-        var skip = all
-            .where((other) =>
-                other['refundOf'] == purchase['id'] &&
-                (_financeOrder(other, row) < 0 ||
-                    (_financeOrder(other, row) == 0 &&
-                        (other['id'] as int) < (row['id'] as int))))
-            .fold<int>(0, (sum, other) => sum + (other['amount'] as int));
+        var skip = refundOffsets[row['id']] ?? 0;
         var remaining = row['amount'] as int;
         for (final split in _allocations(purchase)) {
           final allocated = split['amount'] as int;
@@ -531,6 +552,22 @@ extension FinanceStore on Store {
     }
     return totals;
   }
+}
+
+Map<Object?, int> _refundOffsets(List<RowData> transactions) {
+  final refunds = transactions.where((r) => r['refundOf'] != null).toList()
+    ..sort((a, b) {
+      final order = _financeOrder(a, b);
+      return order == 0 ? (a['id'] as int).compareTo(b['id'] as int) : order;
+    });
+  final totals = <Object?, int>{}, offsets = <Object?, int>{};
+  for (final row in refunds) {
+    final purchase = row['refundOf'];
+    final earlier = totals[purchase] ?? 0;
+    offsets[row['id']] = earlier;
+    totals[purchase] = earlier + (row['amount'] as int);
+  }
+  return offsets;
 }
 
 List<RowData> _allocations(RowData row) {

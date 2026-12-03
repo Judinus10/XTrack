@@ -74,7 +74,7 @@ class _FinanceEditorState extends ConsumerState<_FinanceEditor> {
   final fields = <String, TextEditingController>{};
   final requestId = base64UrlEncode(Vault.random(24));
   late String day;
-  late int minute;
+  int? minute;
   late List<RowData> splits;
   int? account, destination, category, subcategory, purchase;
   String? receipt;
@@ -90,11 +90,36 @@ class _FinanceEditorState extends ConsumerState<_FinanceEditor> {
   @override
   void initState() {
     super.initState();
+    final s = ref.read(storeProvider);
     final RowData row = widget.row ?? widget.sample ?? {};
     final now = DateTime.now();
-    day = widget.row?['day'] ?? dayKey(now);
-    minute = widget.row?['minute'] ?? now.hour * 60 + now.minute;
-    account = row['account'] ?? widget.initialAccount;
+    var suggestedDay = dayKey(now);
+    if (s.pref('finance_transaction_date', 'Current local date') == 'Last recorded date') {
+      final last = s.rows('transactions').where((r) => r['demo'] != 1).fold<RowData?>(
+        null, (prior, row) => prior == null || row['id'] > prior['id'] ? row : prior);
+      final lastDay = last?['day'] as String?;
+      if (lastDay != null && lastDay.compareTo(suggestedDay) <= 0) suggestedDay = lastDay;
+    }
+    day = widget.row?['day'] ?? suggestedDay;
+    minute = widget.row != null
+        ? row['minute']
+        : s.pref('finance_transaction_time', 'Current local time') ==
+                'Leave time blank'
+            ? null
+            : now.hour * 60 + now.minute;
+    final suggested = (kind == 'Income' || kind == 'Expense')
+        ? int.tryParse(s.pref(
+            kind == 'Income'
+                ? 'finance_income_account'
+                : 'finance_expense_account',
+            ''))
+        : null;
+    account = row['account'] ??
+        widget.initialAccount ??
+        (s.rows('accounts').any((r) =>
+                r['id'] == suggested && r['archived'] == 0 && r['demo'] != 1)
+            ? suggested
+            : null);
     destination = row['destination'];
     category = row['category'];
     subcategory = row['subcategory'];
@@ -329,9 +354,12 @@ class _FinanceEditorState extends ConsumerState<_FinanceEditor> {
   }
 
   Future<void> selectTime() async {
+    final selectedMinute =
+        minute ?? DateTime.now().hour * 60 + DateTime.now().minute;
     final time = await showTimePicker(
         context: context,
-        initialTime: TimeOfDay(hour: minute ~/ 60, minute: minute % 60));
+        initialTime:
+            TimeOfDay(hour: selectedMinute ~/ 60, minute: selectedMinute % 60));
     if (time != null && mounted)
       setState(() => minute = time.hour * 60 + time.minute);
   }
@@ -434,6 +462,15 @@ class _FinanceEditorState extends ConsumerState<_FinanceEditor> {
   @override
   Widget build(BuildContext c) {
     final s = ref.watch(storeProvider);
+    if (s.privacyMode && widget.row != null && !readOnly) {
+      return Scaffold(
+          appBar:
+              AppBar(title: Text(kind), actions: [_reportPrivacyButton(c, s)]),
+          body: SafeArea(
+              child: feed([
+            note('Reveal financial amounts to view or edit this transaction.')
+          ])));
+    }
     if (readOnly) {
       final row = widget.row!;
       final source =
@@ -520,7 +557,7 @@ class _FinanceEditorState extends ConsumerState<_FinanceEditor> {
                                         .where((row) => row['id'] == r['tx'])
                                         .firstOrNull?['minute'] as int? ??
                                     0) <=
-                                minute)))
+                                (minute ?? 1439))))
                 .fold<int>(0, (sum, r) => sum + (r['delta'] as int));
     final title = id == null ? _financeActions[kind] ?? kind : 'Edit $kind';
     final widgets = <Widget>[
@@ -571,7 +608,12 @@ class _FinanceEditorState extends ConsumerState<_FinanceEditor> {
         OutlinedButton.icon(
             onPressed: selectTime,
             icon: const Icon(Icons.schedule),
-            label: Text(clock(c, minute))),
+            label: Text(minute == null ? 'Add time' : clock(c, minute))),
+        if (minute != null)
+          IconButton(
+              tooltip: 'Clear time',
+              icon: const Icon(Icons.clear),
+              onPressed: () => setState(() => minute = null)),
       ]),
       if (moved && source?['type'] == 'Credit card')
         note('Money moved from this card increases the outstanding debt.'),
@@ -601,6 +643,25 @@ class _FinanceEditorState extends ConsumerState<_FinanceEditor> {
             field('paymentMethod', 'Payment method (optional)'),
             field('reference', 'Reference number (optional)'),
             field('tags', 'Tags separated by commas'),
+            if (s.knownFinanceTags.isNotEmpty)
+              Wrap(spacing: 8, children: [
+                for (final tag in s.knownFinanceTags)
+                  FilterChip(
+                      label: Text(tag),
+                      selected: value('tags').split(',').any(
+                          (v) => v.trim().toLowerCase() == tag.toLowerCase()),
+                      onSelected: (checked) => setState(() {
+                            final values = value('tags')
+                                .split(',')
+                                .map((v) => v.trim())
+                                .where((v) =>
+                                    v.isNotEmpty &&
+                                    v.toLowerCase() != tag.toLowerCase())
+                                .toList();
+                            if (checked) values.add(tag);
+                            fields['tags']?.text = values.join(', ');
+                          })),
+              ]),
             receiptOptions(c),
             if (kind == 'Expense') ...[
               for (var i = 0; i < splits.length; i++)

@@ -64,8 +64,8 @@ Widget goalTile(BuildContext c,Store s,RowData g){
   final hidden=g['category']=='Financial'&&s.pref('hidden','0')=='1';
   final remaining=loss?((g['current'] as int)-(g['target'] as int)).clamp(0,1<<52).toInt():((g['target'] as int)-(g['current'] as int)).clamp(0,g['target'] as int).toInt();
   return InkWell(onTap:()=>edit(c,'Goal',g),child:Padding(padding:const EdgeInsets.symmetric(vertical:8),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
-    ListTile(contentPadding:EdgeInsets.zero,leading:badge(g),title:Text(g['name']),subtitle:Text('${g['category']} · Due ${g['day']}'),trailing:Text('${(progress*100).round()}%')),
-    meter(progress),Text(hidden?'Balances hidden':'${decimal(g['current'])} / ${decimal(g['target'])} ${g['unit']} · ${decimal(remaining)} remaining')])));
+    ListTile(contentPadding:EdgeInsets.zero,leading:badge(g),title:Text(g['name']),subtitle:Text('${g['category']} · Due ${g['day']}'),trailing:hidden?null:Text('${(progress*100).round()}%')),
+    if(!hidden)meter(progress),Text(hidden?'Balances hidden':'${decimal(g['current'])} / ${decimal(g['target'])} ${g['unit']} · ${decimal(remaining)} remaining')])));
 }
 class GoalPage extends ConsumerWidget{
   const GoalPage({super.key, this.financeOnly = false});
@@ -79,6 +79,10 @@ class GoalPage extends ConsumerWidget{
         for(final g in goals)panel(c,[goalTile(c,s,g),
         if(g['category']=='Financial'&&g['savingsAccount']==null) link('Link savings account',()=>_openSavingsGoal(c,s,g)),
         if(g['savingsAccount']==null) Align(alignment:Alignment.centerRight,child:link('Update progress',()async {
+          if(g['category']=='Financial'&&s.privacyMode){
+            message(c,'Reveal financial amounts in Finance to update progress');
+            return;
+          }
           final value=await prompt(c,'Current progress (${g['unit']})',initial:decimal(g['current']));if(value==null||!c.mounted)return;
           final n=minor(value);if(n==null||n<0){message(c,'Enter a non-negative number with up to two decimals');return;}
           await guard(c,()=>s.change('goals',g['id'],{'current':n}));

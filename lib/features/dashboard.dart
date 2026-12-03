@@ -5,15 +5,17 @@ Widget overview(BuildContext c,Store s,Iterable<RowData> records,{bool excludeDe
     child:DefaultTextStyle(style:const TextStyle(color:Colors.white),child:Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
       Row(children:[const Expanded(child:Text('Available balance')),IconButton(tooltip:'Show or hide financial amounts',color:Colors.white,icon:Icon(s.pref('hidden','0')=='1'?Icons.visibility_off_outlined:Icons.visibility_outlined),onPressed:()=>guard(c,()=>s.setting('hidden',s.pref('hidden','0')=='1'?'0':'1')))]),
       FittedBox(fit:BoxFit.scaleDown,child:Text(s.money(balance),style:const TextStyle(fontSize:32,fontWeight:FontWeight.w700))),const SizedBox(height:16),
-      Wrap(spacing:28,runSpacing:8,children:[for(final kind in ['Income','Expense'])Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(kind,style:const TextStyle(color:Colors.white70)),Text(s.money(total(records,kind)),style:const TextStyle(fontWeight:FontWeight.w600))])])])));
+      Wrap(spacing:28,runSpacing:8,children:[for(final kind in ['Income','Expense'])Column(crossAxisAlignment:CrossAxisAlignment.start,children:[Text(kind=='Income'?'Month income':'Month expenses',style:const TextStyle(color:Colors.white70)),Text(s.money(total(records,kind)),style:const TextStyle(fontWeight:FontWeight.w600))])])])));
 }
 class Dashboard extends ConsumerWidget{
   const Dashboard({this.onGym, super.key});
   final VoidCallback? onGym;
   @override Widget build(BuildContext c,WidgetRef ref){
-    final s=ref.watch(storeProvider),now=DateTime.now(),week=buckets('Week'),month=buckets('Month');
+    final s=ref.watch(storeProvider),now=DateTime.now();
     final transactions=recent(s).where((r)=>r['demo']!=1).toList();
-    final monthly=transactions.where((r)=>within(r['day'],month.first.start,month.last.end)).toList();
+    final monthly=transactions.where((r)=>FinancePeriod.preset('This Month',now).contains(r['day'])).toList();
+    final week=FinancePeriod.preset('This Week',now,firstWeekday:s.financeWeekStart);
+    final payments=_overviewPayments(s);
     final habits=s.habits.where((h)=>h['demo']!=1&&h['archived']==0&&scheduled(h,now)).toList();
     final pendingTasks=s.rows('tasks').where((t)=>t['demo']!=1&&t['completed']==null).toList()
       ..sort((a,b)=>(a['day'] as String).compareTo(b['day'] as String));
@@ -27,9 +29,12 @@ class Dashboard extends ConsumerWidget{
       overview(c,s,s.reportingTransactions(monthly),excludeDemo:true),
       if (_homeGym(c,s,now,onGym) case final gym?) gym,
       panel(c,[
-        heading('Weekly cash flow',action:link('Analytics',()=>open(c,const Analytics()))),
-        note('Income and expenses for this week'),
+        heading('Weekly cash flow',action:link('Finance reports',()=>open(c,const ReportsPage()))),
         _dashboardCashFlow(s,week),
+        Wrap(spacing:8,children:[for(final kind in ['Income','Expense'])
+          ActionChip(label:Text(_financeActions[kind]!),onPressed:()=>edit(c,kind))]),
+        if(payments.isNotEmpty)link("${payments.first['name']} due ${payments.first['next']}",()=>open(c,const _UpcomingPayments())),
+        if(transactions.isNotEmpty)_transactionTile(c,s,transactions.first),
       ]),
       panel(c,[
         heading('Today’s habits',action:link('View all',()=>open(c,screen('Habits',const HabitPage())))),
@@ -110,12 +115,15 @@ Widget _dashboardHabit(BuildContext c,Store s,RowData habit){
   );
 }
 
-Widget _dashboardCashFlow(Store s,List<Bucket> week){
-  if(s.pref('hidden','0')=='1')return note('Balances hidden');
-  List<double> values(String kind)=>[for(final day in week)
-    total(s.reportingTransactions().where((r)=>r['demo']!=1&&within(r['day'],day.start,day.end)),kind)/100];
-  return bars([for(final day in week)day.label],[values('Income'),values('Expense')],['Income','Expenses'],[green,red]);
+Widget _dashboardCashFlow(Store s,FinancePeriod period){
+  final currency=s.pref('currency','LKR');
+  final report=FinanceReport(s,FinanceFilter(period:period,currency:currency));
+  return _cashBars(s,report.cashPoints(period,grouping:'Daily'),currency);
 }
+
+List<RowData> _overviewPayments(Store s) => s.rows('recurring').where((r)=>
+    r['paused']==0&&r['cancelled']==0&&(r['next'] as String).compareTo(dayKey(shift(DateTime.now(),7)))<=0)
+    .toList()..sort((a,b)=>(a['next'] as String).compareTo(b['next']));
 
 Widget _dashboardTask(BuildContext c,Store s,RowData task){
   final late=(task['day'] as String).compareTo(today)<0;
@@ -133,50 +141,112 @@ class Finance extends ConsumerStatefulWidget{
   @override ConsumerState<Finance> createState()=>_FinanceState();
 }
 class _FinanceState extends ConsumerState<Finance>{
-  String period='Month';
+  String period='Weekly';
   @override Widget build(BuildContext c){
-    final s=ref.watch(storeProvider),week=buckets('Week');
+    final s=ref.watch(storeProvider),now=DateTime.now();
+    final currency=s.pref('currency','LKR');
     final transactions=recent(s).where((r)=>r['demo']!=1).toList();
     final accounts=s.rows('accounts').where((a)=>a['demo']!=1&&a['archived']==0&&a['type']!='Fixed deposit').toList();
     final deposits=s.rows('accounts').where((a)=>a['demo']!=1&&a['archived']==0&&a['type']=='Fixed deposit').toList();
-    final range=period=='Week'?week:period=='Year'?buckets('Year'):buckets('Month');
-    final totals=s.reportingTransactions(transactions).where((r)=>within(r['day'],range.first.start,range.last.end)).toList();
+    final month=FinancePeriod.preset('This Month',now);
+    final report=FinanceReport(s,FinanceFilter(period:month,currency:currency));
+    final chartPeriod=period=='Weekly'?FinancePeriod.preset('This Week',now,firstWeekday:s.financeWeekStart):month;
+    final chart=FinanceReport(s,FinanceFilter(period:chartPeriod,currency:currency));
+    final cycle=s.budgetCycle(now.day<s.budgetCycleStart?DateTime(now.year,now.month-1):now);
+    final budgets=_reportBudgetRows(s,cycle,currency).toList();
+    final overall=budgets.where((r)=>isOverallBudget(r)&&r['period']=='Monthly').firstOrNull;
+    final payments=_overviewPayments(s);
+    final loans=s.rows('loans').where((r)=>r['closed']==0&&s.outstanding(r)>0&&
+      (r['due'] as String).compareTo(dayKey(shift(now,7)))<=0).toList()
+      ..sort((a,b)=>(a['due'] as String).compareTo(b['due']));
+    final goals=s.rows('goals').where((g)=>g['demo']!=1&&g['category']=='Financial').toList();
+    final entered=s.financeTotals(currency:currency);
+    final aggregates=<String,int>{};
+    for(final row in s.rows('accounts').where((r)=>r['demo']!=1&&r['archived']==0&&s.accountCurrency(r)==currency)){
+      aggregates.update(row['type'],(v)=>v+s.balance(row),ifAbsent:()=>s.balance(row));
+    }
+    final previous=FinanceReport(s,FinanceFilter(period:month.previous,currency:currency));
+    final food=s.rows('categories').where((r)=>r['name']=='Food'&&r['kind']=='Expense').firstOrNull?['id'];
+    final foodNow=_groupExpenses(report.expenses)[food]??0,foodThen=_groupExpenses(previous.expenses)[food]??0;
+    final insights=<String>[
+      if(!s.privacyMode&&foodThen>0&&foodNow>foodThen)
+        'Food spending is ${((foodNow-foodThen)*100/foodThen).round()}% higher than the comparable days last month.',
+      if(!s.privacyMode&&report.summary.expenses>report.summary.income&&report.records.isNotEmpty)
+        'Recorded expenses exceed recorded income this month.',
+      if(payments.any((r)=>(r['next'] as String).compareTo(today)<0)) 'You have overdue payments.',
+      if(deposits.any((r)=>r['maturity']!=null&&r['maturity'].compareTo(today)>=0&&r['maturity'].compareTo(dayKey(shift(now,7)))<=0))
+        'A fixed deposit matures within seven days.',
+      if(!s.privacyMode&&goals.any((r)=>r['savingsAccount']!=null&&r['current']*4>=r['target']*3&&r['current']<r['target']))
+        'A savings goal has reached at least 75% of its target.',
+    ];
     return feed([
-      Wrap(spacing:8,children:[
-        ActionChip(label:const Text('Accounts'),onPressed:()=>open(c,const AccountsPage())),
-        ActionChip(label:const Text('Transactions'),onPressed:()=>open(c,const TransactionsPage())),
-        ActionChip(label:const Text('Budgets'),onPressed:()=>open(c,const _BudgetsPage())),
-        ActionChip(label:const Text('Savings'),onPressed:()=>open(c,const GoalPage(financeOnly:true))),
-        ActionChip(label:const Text('Reports'),onPressed:()=>open(c,const ReportsPage())),
-      ]),
+      overview(c,s,report.records,excludeDemo:true),
       Wrap(spacing:8,children:[
         for(final kind in ['Income','Expense','Transfer','Withdrawal','Deposit'])
           ActionChip(label:Text(_financeActions[kind]!),onPressed:()=>edit(c,kind)),
       ]),
-      Align(alignment:Alignment.centerRight,child:DropdownButton<String>(value:period,underline:const SizedBox.shrink(),items:const [
-        DropdownMenuItem(value:'Week',child:Text('This week')),DropdownMenuItem(value:'Month',child:Text('This month')),DropdownMenuItem(value:'Year',child:Text('This year')),
-      ],onChanged:(v){if(v!=null)setState(()=>period=v);})),
-      overview(c,s,totals,excludeDemo:true),
-      _financeTotalsPanel(c,s),
-      panel(c,[heading('Accounts',action:link('View all',()=>open(c,const AccountsPage()))),
-        if(accounts.isEmpty)TextButton.icon(onPressed:()=>edit(c,'Account'),icon:const Icon(Icons.add),label:const Text('Add account')),
-        for(final a in accounts.take(3))_accountTile(c,s,a)]),
-      panel(c,[heading('Fixed deposits',action:link(deposits.isEmpty?'Add':'View all',()=>deposits.isEmpty?_addFixedDeposit(c):open(c,const FixedDepositsPage()))),
-        note('Fixed deposits are kept separate from your available balance.'),
-        if(deposits.isEmpty)TextButton.icon(onPressed:()=>_addFixedDeposit(c),icon:const Icon(Icons.add),label:const Text('Add fixed deposit')),
-        for(final a in deposits.take(2))_accountTile(c,s,a),
-        if(deposits.length>2)link('View all deposits',()=>open(c,const FixedDepositsPage()))]),
-      panel(c,[heading('Income vs expenses',action:link('Analytics',()=>open(c,const Analytics()))),_dashboardCashFlow(s,week)]),
-      panel(c,[heading('Recent transactions',action:link('View all',()=>open(c,const TransactionsPage()))),
-        if(transactions.isEmpty)note('Your transactions will appear here.'),
-        for(final r in transactions.take(3))_transactionTile(c,s,r)]),
-      panel(c,[heading('More finance tools'),Wrap(spacing:8,runSpacing:4,children:[
-        ActionChip(label:const Text('Templates'),onPressed:()=>open(c,const _FinanceTemplates())),
-        ActionChip(avatar:const Icon(Icons.trending_up),label:const Text('Assets'),onPressed:()=>open(c,const Records('Asset'))),
-        ActionChip(avatar:const Icon(Icons.receipt_long_outlined),label:const Text('Upcoming payments'),onPressed:()=>open(c,const _UpcomingPayments())),
+      panel(c,[heading('Account balances',action:link('Accounts',()=>open(c,const AccountsPage()))),
+        if(accounts.isEmpty)link('Add account',()=>edit(c,'Account')),
+        for(final a in accounts.take(3))_accountTile(c,s,a),
+        ExpansionTile(tilePadding:EdgeInsets.zero,title:const Text('Balance summary'),children:[
+          for(final (name,amount) in [
+            ('Cash in hand',aggregates['Cash']??0),('Bank balance',aggregates['Bank account']??0),
+            ('Savings accounts',aggregates['Savings account']??0),('Fixed deposit principal',aggregates['Fixed deposit']??0),
+            if(aggregates.containsKey('Investment account'))('Investments',aggregates['Investment account']??0),
+            ('Total assets',entered.assets),('Total liabilities',entered.liabilities),('Net worth',entered.netWorth),
+          ]) ListTile(dense:true,contentPadding:EdgeInsets.zero,title:Text(name),subtitle:Text(s.money(amount,currency:currency))),
+          note('Available balance excludes locked deposits, credit limits and funds allocated to savings goals.'),
+          link('View all currency balances',()=>open(c,const ReportsPage(initialTab:'Net worth'))),
+        ]),
+      ]),
+      panel(c,[heading('Cash flow',action:link('Reports',()=>open(c,const ReportsPage()))),
+        filters(['Weekly','Monthly'],period,(v)=>setState(()=>period=v)),
+        _cashBars(s,chart.cashPoints(chartPeriod,grouping:period=='Weekly'?'Daily':null),currency),
+      ]),
+      panel(c,[heading('Budget overview',action:link('Budgets',()=>open(c,const _BudgetsPage()))),
+        if(budgets.isEmpty)note('No budgets in the current cycle.'),
+        for(final budget in (overall==null?budgets.take(3):[overall]))
+          Builder(builder:(_){
+            final usage=s.budgetUsage(budget);
+            final near=usage.spent*4>=usage.allocation*3;
+            return Column(crossAxisAlignment:CrossAxisAlignment.start,children:[
+              Text(budget['title']??budget['category']),
+              Text('${s.money(usage.spent)} used of ${s.money(usage.allocation)}'),
+              if(!s.privacyMode) LinearProgressIndicator(
+                value:(usage.spent/usage.allocation).clamp(0.0,1.0),
+                color:usage.remaining<0?red:near?Colors.amber.shade800:green),
+            ]);
+          }),
+      ]),
+      panel(c,[heading('Upcoming payments',action:link('View all',()=>open(c,const _UpcomingPayments()))),
+        if(payments.isEmpty&&loans.isEmpty)note('No bills or repayments due in the next seven days.'),
+        for(final r in payments.take(3))
+          ListTile(contentPadding:EdgeInsets.zero,title:Text(r['name']),subtitle:Text("Due ${r['next']}"),
+            onTap:()=>open(c,const _UpcomingPayments())),
+        for(final r in loans.take(2))
+          ListTile(contentPadding:EdgeInsets.zero,title:Text(r['name']),subtitle:Text("Repayment due ${r['due']}"),
+            onTap:()=>open(c,const _ObligationsPage())),
+      ]),
+      panel(c,[heading('Savings goals',action:link('Savings',()=>open(c,const GoalPage(financeOnly:true)))),
+        if(goals.isEmpty)note('No financial goals yet.'),
+        for(final g in goals.take(3))goalTile(c,s,g),
+      ]),
+      panel(c,[heading('Fixed deposits',action:link('View all',()=>open(c,const FixedDepositsPage()))),
+        if(deposits.isEmpty)link('Add fixed deposit',()=>_addFixedDeposit(c)),
+        for(final d in deposits.take(3))_accountTile(c,s,d),
+      ]),
+      panel(c,[heading('Recent transactions',action:link('Transactions',()=>open(c,const TransactionsPage()))),
+        if(transactions.isEmpty)note('No transactions recorded.'),
+        for(final r in transactions.take(4))_transactionTile(c,s,r),
+      ]),
+      if(insights.isNotEmpty)panel(c,[heading('Financial insights'),for(final entry in insights) note(entry)]),
+      Wrap(spacing:8,children:[
+        ActionChip(label:const Text('Calendar'),onPressed:()=>open(c,const _FinancialCalendar())),
         ActionChip(label:const Text('Obligations'),onPressed:()=>open(c,const _ObligationsPage())),
-        ActionChip(label:const Text('Finance reminders'),onPressed:()=>open(c,const _FinanceReminderSettings())),
-      ])]),
+        ActionChip(label:const Text('Templates'),onPressed:()=>open(c,const _FinanceTemplates())),
+        ActionChip(label:const Text('Assets'),onPressed:()=>open(c,const Records('Asset'))),
+        ActionChip(label:const Text('Finance settings'),onPressed:()=>open(c,const _FinanceSettingsPage())),
+      ]),
     ]);
   }
 }
@@ -278,6 +348,7 @@ class _AccountsPageState extends ConsumerState<AccountsPage>{
       PopupMenuButton<String>(onSelected:(v)=>setState(()=>archived=v=='archived'),itemBuilder:(_)=>[PopupMenuItem(value:archived?'active':'archived',child:Text(archived?'Show active':'Show archived'))]),
     ]),body:SafeArea(child:feed([
       if(!widget.savingsOnly) overview(c,s,s.reportingTransactions(monthly),excludeDemo:true),
+      if(!widget.savingsOnly) _financeTotalsPanel(c,s),
       panel(c,[heading(archived?'Archived accounts':'Your accounts',action:link('Add account',()=>open(c,Editor(kind:'Account',initialAccountType:widget.savingsOnly?'Savings account':null)))),
         if(regular.isEmpty)note(archived?'No archived accounts.':'No accounts yet. Add one to get started.'),
         for(final a in regular)_accountTile(c,s,a)]),
@@ -335,7 +406,7 @@ Widget _fixedDepositCard(BuildContext c,Store s,RowData a) {
     Text('Principal ${s.money(s.balance(a),currency:currency)}'),
     Text('Maturity ${maturity ?? 'Not set'}'),
     Text('Estimated maturity amount ${s.money(a['expected'] ?? s.balance(a),currency:currency)}'),
-    if (a['fdRate'] != null && a['fdRate'] > 0) Text("Annual rate ${decimal(a['fdRate'])}% | ${a['fdMethod']} | ${a['fdFrequency']}"),
+    if (!s.privacyMode && a['fdRate'] != null && a['fdRate'] > 0) Text("Annual rate ${decimal(a['fdRate'])}% | ${a['fdMethod']} | ${a['fdFrequency']}"),
     Text('Recorded gross interest ${s.money(received,currency:currency)}'),
     if(a['archived']==0) Wrap(spacing:8,children:[
       FilledButton.tonal(onPressed:()=>_depositAction(c,s,a),child:const Text('Manage deposit')),
@@ -348,97 +419,87 @@ Widget _fixedDepositCard(BuildContext c,Store s,RowData a) {
 }
 
 class TransactionsPage extends ConsumerStatefulWidget{
-  const TransactionsPage({super.key,this.initialAccount});
+  const TransactionsPage({super.key,this.initialAccount,this.initial=const FinanceFilter()});
   final int? initialAccount;
+  final FinanceFilter initial;
   @override ConsumerState<TransactionsPage> createState()=>_TransactionsPageState();
 }
 class _TransactionsPageState extends ConsumerState<TransactionsPage> {
-  String kind = 'All', query = '', tag = 'All';
-  late int? account = widget.initialAccount;
-  int? category;
-  bool sortAmount = false;
-  DateTimeRange? dateRange;
+  late String kind=widget.initial.kind??'All';
+  String query='';
+  late int? account=widget.initialAccount??widget.initial.account;
+  late int? category=widget.initial.category,subcategory=widget.initial.subcategory;
+  late Set<String> tags={...widget.initial.tags};
+  late FinancePeriod? dateRange=widget.initial.period;
+  bool sortAmount=false;
+
+  FinanceFilter get selection=>FinanceFilter(period:dateRange,currency:widget.initial.currency,account:account,
+    category:category,subcategory:subcategory,kind:kind=='All'?null:kind,tags:tags);
 
   @override
   Widget build(BuildContext c) {
-    final s = ref.watch(storeProvider);
-    final all = recent(s).where((row) => row['demo'] != 1).toList();
-    final tags = {'All', for (final row in all) ...financeTags(row).map((t) => t.toLowerCase())}.toList();
-    final rows = all.where((row) {
-      if (kind != 'All' && financeKind(row) != kind &&
-          !(kind == 'Expense' && (row['fee'] as int? ?? 0) > 0)) return false;
-      if (account != null && row['account'] != account && row['destination'] != account) return false;
-      if (category != null && row['category'] != category &&
-          !financeSplits(row).any((split) => split['category'] == category) &&
-          !(label(s,'categories',category)=='Financial' && (row['fee'] as int? ?? 0)>0)) return false;
-      final range = dateRange;
-      if (range != null && !within(row['day'], range.start, shift(range.end, 1))) return false;
-      final rowTags = financeTags(row);
-      if (tag != 'All' && !rowTags.any((t) => t.toLowerCase() == tag)) return false;
-      final text = [
-        row['description'], row['reference'], financeKind(row), row['day'], decimal(row['amount']),
-        label(s, 'categories', row['category']), label(s, 'accounts', row['account']),
-        label(s, 'accounts', row['destination']), ...rowTags,
-      ].join(' ').toLowerCase();
-      final search = query.trim().toLowerCase();
-      return text.contains(search) || minor(search.replaceAll(',', '')) == row['amount'];
+    final s=ref.watch(storeProvider);
+    final labels=s.knownFinanceTags;
+    final search=query.trim().toLowerCase();
+    final rows=FinanceReport(s,selection).records.where((row){
+      if(search.isEmpty)return true;
+      final text=[row['description'],row['reference'],financeKind(row),row['day'],
+        if(!s.privacyMode)decimal(row['amount']),label(s,'categories',row['category']),
+        label(s,'accounts',row['account']),label(s,'accounts',row['destination']),...financeTags(row)].join(' ').toLowerCase();
+      return text.contains(search)||(!s.privacyMode&&minor(search.replaceAll(',',''))==row['amount']);
     }).toList();
-    if (sortAmount) {
-      final order = {for (var i = 0; i < rows.length; i++) rows[i]['id']: i};
-      rows.sort((a, b) {
-        final amount = (b['amount'] as int).compareTo(a['amount'] as int);
-        return amount == 0 ? (order[a['id']] ?? 0).compareTo(order[b['id']] ?? 0) : amount;
-      });
-    }
-    final grouped = <String, List<RowData>>{};
-    if (!sortAmount) {
-      for (final r in rows) {
-        grouped.putIfAbsent(r['day'], () => []).add(r);
+    if(sortAmount&&!s.privacyMode)rows.sort((a,b){
+      final diff=(b['amount'] as int).compareTo(a['amount'] as int);
+      return diff==0?compareFinanceTransactions(a,b):diff;
+    });
+    final items=<Object>[];
+    String? current;
+    for(final row in rows){
+      if((!sortAmount||s.privacyMode)&&current!=row['day']){
+        current=row['day'];items.add(row['day'] as String);
       }
+      items.add(row);
     }
-    return Scaffold(
-      appBar: AppBar(title: const Text('Transactions'), actions: [
-        IconButton(tooltip:'Templates', onPressed:()=>open(c,const _FinanceTemplates()),
-          icon:const Icon(Icons.bookmarks_outlined)),
+    final filterWidgets=Column(children:[
+      TextField(decoration:const InputDecoration(hintText:'Search transactions',prefixIcon:Icon(Icons.search)),
+        onChanged:(value)=>setState(()=>query=value)),
+      filters(['All',...financeKinds],kind,(v)=>setState(()=>kind=v)),
+      ExpansionTile(title:const Text('Filters and sort'),children:[
+        _financePicker('Account',s.rows('accounts').where((r)=>r['demo']!=1).toList(),account,
+          (v)=>setState(()=>account=v),optional:true,none:'All accounts'),
+        _financePicker('Category',s.rows('categories'),category,
+          (v)=>setState((){category=v;subcategory=null;}),optional:true,none:'All categories'),
+        if(category!=null)_financePicker('Subcategory',s.rows('finance_subcategories').where((r)=>r['category']==category).toList(),
+          subcategory,(v)=>setState(()=>subcategory=v),optional:true,none:'Entire category'),
+        if(labels.isNotEmpty)Wrap(spacing:8,children:[for(final name in labels)
+          FilterChip(label:Text(name),selected:tags.contains(name),onSelected:(v)=>setState(()=>v?tags.add(name):tags.remove(name)))]),
+        ListTile(title:const Text('Date range'),
+          subtitle:Text(dateRange==null?'All dates':'${dayKey(dateRange!.start)} to ${dayKey(shift(dateRange!.end,-1))}'),
+          onTap:()async{
+            final range=dateRange;
+            final v=await showDateRangePicker(context:c,firstDate:DateTime(1900),lastDate:DateTime.now(),
+              initialDateRange:range==null?null:DateTimeRange(start:range.start,end:shift(range.end,-1)));
+            if(v!=null&&mounted)setState(()=>dateRange=FinancePeriod(v.start,shift(v.end,1)));
+          },
+          trailing:dateRange==null?null:IconButton(tooltip:'Clear dates',icon:const Icon(Icons.clear),onPressed:()=>setState(()=>dateRange=null))),
+        if(!s.privacyMode)SwitchListTile(title:const Text('Sort by highest amount'),value:sortAmount,onChanged:(v)=>setState(()=>sortAmount=v)),
       ]),
-      body: SafeArea(child: feed([
-        TextField(decoration: const InputDecoration(hintText:'Search transactions',
-          prefixIcon:Icon(Icons.search)), onChanged:(value)=>setState(()=>query=value)),
-        filters(['All', ...financeKinds], kind, (value)=>setState(()=>kind=value)),
-        ExpansionTile(title: const Text('Filters and sort'), children: [
-          _financePicker('Account', s.rows('accounts').where((r)=>r['demo']!=1).toList(),
-            account, (value)=>setState(()=>account=value), optional:true, none:'All accounts'),
-          _financePicker('Category', s.rows('categories'), category,
-            (value)=>setState(()=>category=value), optional:true, none:'All categories'),
-          InputDecorator(decoration:const InputDecoration(labelText:'Tag'),
-            child:DropdownButtonHideUnderline(child:DropdownButton<String>(
-              isExpanded:true, value:tags.contains(tag)?tag:'All',
-              items:[for(final entry in tags) DropdownMenuItem(value:entry,
-                child:Text(entry=='All'?'All tags':entry,overflow:TextOverflow.ellipsis))],
-              onChanged:(value)=>setState(()=>tag=value??'All'),
-            ))),
-          ListTile(title: const Text('Date range'),
-            subtitle: Text(dateRange==null?'All dates':'${dayKey(dateRange!.start)} to ${dayKey(dateRange!.end)}'),
-            onTap: () async {
-              final selected = await showDateRangePicker(context:c, firstDate:DateTime(1900),
-                lastDate:DateTime.now(), initialDateRange:dateRange);
-              if (selected != null && mounted) setState(()=>dateRange=selected);
-            },
-            trailing:dateRange==null?null:IconButton(tooltip:'Clear date range',
-              icon:const Icon(Icons.clear),onPressed:()=>setState(()=>dateRange=null))),
-          SwitchListTile(title: const Text('Sort by highest amount'), value:sortAmount,
-            onChanged:(value)=>setState(()=>sortAmount=value)),
-        ]),
-        if(rows.isEmpty) panel(c,[note('No transactions match these filters.')]),
-        if(sortAmount && rows.isNotEmpty)
-          panel(c,[for(final row in rows) _transactionTile(c,s,row,accountId:account)]),
-        for (final entry in grouped.entries) ...[
-          Padding(padding: const EdgeInsets.fromLTRB(4,8,4,4),
-            child: Text(_transactionDayLabel(entry.key),style:Theme.of(c).textTheme.titleSmall)),
-          panel(c,[for(final row in entry.value) _transactionTile(c,s,row,accountId:account)]),
-        ],
-        const SizedBox(height:56),
-      ])),
+      if(rows.isEmpty)note('No transactions match these filters.'),
+    ]);
+    return Scaffold(
+      appBar:AppBar(title:const Text('Transactions'),actions:[
+        _reportPrivacyButton(c,s),
+        IconButton(tooltip:'Export transactions',onPressed:()=>open(c,_FinanceExportPage(selection)),icon:const Icon(Icons.file_download_outlined)),
+        IconButton(tooltip:'Templates',onPressed:()=>open(c,const _FinanceTemplates()),icon:const Icon(Icons.bookmarks_outlined)),
+      ]),
+      body:SafeArea(child:ListView.builder(padding:const EdgeInsets.fromLTRB(16,8,16,88),
+        itemCount:items.length+1,itemBuilder:(c,index){
+          if(index==0)return filterWidgets;
+          final item=items[index-1];
+          return item is String ? Padding(padding:const EdgeInsets.only(top:16,bottom:4),
+            child:Text(_transactionDayLabel(item),style:Theme.of(c).textTheme.titleSmall)) :
+            _transactionTile(c,s,item as RowData,accountId:account);
+        })),
       floatingActionButton:FloatingActionButton(onPressed:()=>_financeAdd(c,account:account),child:const Icon(Icons.add)),
     );
   }
@@ -458,8 +519,7 @@ class AccountDetail extends ConsumerWidget{
     final account=s.rows('accounts').firstWhere((a)=>a['id']==initialAccount['id'],orElse:()=>initialAccount);
     final currency=s.accountCurrency(account);
     final rows=recent(s).where((r)=>r['demo']!=1&&(r['account']==account['id']||r['destination']==account['id'])).take(30).toList();
-    final periods=[for(var i=5;i>=0;i--)DateTime(DateTime.now().year,DateTime.now().month-i,1)],labels=periods.map((d)=>months[d.month-1]).toList();
-    final spots=<FlSpot>[for(var i=0;i<periods.length;i++)FlSpot(i.toDouble(),s.balance(account,until:dayKey(DateTime(periods[i].year,periods[i].month+1,0)))/100)];
+    final trend=s.accountBalanceTrend(account,FinancePeriod.preset('Last 6 Months',DateTime.now()));
     final fixed=account['type']=='Fixed deposit';
     return Scaffold(appBar:AppBar(title:Text(account['name']),actions:[IconButton(tooltip:'Edit account',onPressed:()=>edit(c,'Account',account),icon:const Icon(Icons.edit_outlined))]),
       body:SafeArea(child:feed([
@@ -470,7 +530,9 @@ class AccountDetail extends ConsumerWidget{
           Text('Opening balance ${s.money(account['opening'],currency:currency)}'),
           if(account['archived']==1) const Text('Archived'),
           if(fixed)...[const SizedBox(height:12),Text('Matures on ${account['maturity']??'Date not set'}'),Text('Expected payout · ${s.money(account['expected'] as int? ?? s.balance(account),currency:currency)}'),if(account['archived']==0)Align(alignment:Alignment.centerRight,child:FilledButton.tonal(onPressed:()=>_depositAction(c,s,account),child:const Text('Manage deposit')))] ]),
-        if(!fixed)panel(c,[heading('Monthly balance trend'),SizedBox(height:155,child:LineChart(LineChartData(minX:0,maxX:(spots.length-1).toDouble(),titlesData:axis(labels),gridData:const FlGridData(show:false),borderData:FlBorderData(show:false),lineBarsData:[LineChartBarData(spots:spots,color:green,barWidth:3,dotData:const FlDotData(show:true),belowBarData:BarAreaData(show:true,color:green.withAlpha(24)))])))]),
+        panel(c,[heading('Balance over time',action:link('Account report',()=>open(c,
+          ReportsPage(initialTab:'Accounts',initialAccount:account['id'])))),
+          _moneyLine(s,trend,currency)]),
         if(s.rows('loans').any((row)=>row['account']==account['id']) ||
             s.rows('repayments').any((row)=>row['account']==account['id']))
           panel(c,[

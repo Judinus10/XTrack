@@ -12,6 +12,8 @@ import 'body_measurements.dart';
 part 'demo.dart';
 part 'finance.dart';
 part 'finance_planning.dart';
+part 'finance_reports.dart';
+part 'finance_backup.dart';
 part 'measurement_records.dart';
 part 'exercise_seed.dart';
 part 'workout_records.dart';
@@ -41,6 +43,7 @@ const tables = [
   'personal_logs',
   'budgets',
   'finance_plans',
+  'finance_snapshots',
   'focus_sessions',
   'valuations',
   'loans',
@@ -61,7 +64,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 20;
+const schemaVersion = 21;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -253,6 +256,7 @@ class Store extends ChangeNotifier {
       'thresholds',
       'currency'
     ],
+    'finance_snapshots': ['day', 'currency', 'assets', 'liabilities'],
     'finance_plans': [
       'id',
       'month',
@@ -609,12 +613,13 @@ class Store extends ChangeNotifier {
       await _applyAsset(db, 20);
       await _assignBudgetCurrency(db);
     }
+    if (version >= 21) await _applyAsset(db, 21);
     await _seedExerciseCatalog(db);
     await _backfillWorkoutSnapshots(db);
     if (!scheduleExisted && !scheduleBackupExists) {
       await _migrateWorkoutSchedule(db);
     }
-    if (version >= 20)
+    if (version >= 21)
       for (final entry in _requiredColumns.entries) {
         final columns = (await db.rawQuery('PRAGMA table_info(${entry.key})'))
             .map((row) => (row['name'] as String).toLowerCase())
@@ -1302,6 +1307,7 @@ class Store extends ChangeNotifier {
     });
     data = snapshot.$1;
     ledger = snapshot.$2;
+    await _recordFinanceSnapshot();
     notifyListeners();
   }
 
@@ -1527,10 +1533,13 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21]
                 .contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
+        if (backup['version'] < 21 && records is Map) {
+          records['finance_snapshots'] = [];
+        }
         if (backup['version'] < 20 && records is Map) {
           for (final table in [
             'savings_contributions',
@@ -1617,6 +1626,7 @@ class Store extends ChangeNotifier {
         await _assignBudgetCurrency(t);
         await _seedFinanceCategories(t);
         await _backfillWorkoutSnapshots(t);
+        await _validateRestoredFinance(t);
         if ((await t.rawQuery('PRAGMA foreign_key_check')).isNotEmpty)
           throw const FormatException('Invalid relationships');
       }, reschedule: true);

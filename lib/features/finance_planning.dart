@@ -1,6 +1,6 @@
 part of '../main.dart';
 
-class _PlanningForm extends StatefulWidget {
+class _PlanningForm extends ConsumerStatefulWidget {
   const _PlanningForm(this.title, this.initial, this.fields, this.save,
       {this.button = 'Save'});
   final String title, button;
@@ -8,10 +8,10 @@ class _PlanningForm extends StatefulWidget {
   final List<Widget> Function(_PlanningFormState form) fields;
   final Future<void> Function(RowData values) save;
   @override
-  State<_PlanningForm> createState() => _PlanningFormState();
+  ConsumerState<_PlanningForm> createState() => _PlanningFormState();
 }
 
-class _PlanningFormState extends State<_PlanningForm> {
+class _PlanningFormState extends ConsumerState<_PlanningForm> {
   late final RowData values = Map.of(widget.initial);
   bool busy = false;
   dynamic operator [](String key) => values[key];
@@ -81,31 +81,41 @@ class _PlanningFormState extends State<_PlanningForm> {
       );
 
   @override
-  Widget build(BuildContext c) => Scaffold(
-        appBar: AppBar(title: Text(widget.title)),
-        body: SafeArea(
-            child: feed([
-          for (final child in widget.fields(this))
-            Padding(padding: const EdgeInsets.only(bottom: 12), child: child),
-        ])),
-        bottomNavigationBar: SafeArea(
-            top: false,
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
-              child: FilledButton(
-                  onPressed: busy
-                      ? null
-                      : () async {
-                          setState(() => busy = true);
-                          await guard(c, () async {
-                            await widget.save(Map.of(values));
-                            if (c.mounted) Navigator.pop(c);
-                          });
-                          if (mounted) setState(() => busy = false);
-                        },
-                  child: Text(busy ? 'Saving...' : widget.button)),
-            )),
-      );
+  Widget build(BuildContext c) {
+    final s = ref.watch(storeProvider);
+    if (s.privacyMode)
+      return Scaffold(
+          appBar: AppBar(
+              title: Text(widget.title), actions: [_reportPrivacyButton(c, s)]),
+          body: SafeArea(
+              child:
+                  feed([note('Reveal financial amounts to use this form.')])));
+    return Scaffold(
+      appBar: AppBar(title: Text(widget.title)),
+      body: SafeArea(
+          child: feed([
+        for (final child in widget.fields(this))
+          Padding(padding: const EdgeInsets.only(bottom: 12), child: child),
+      ])),
+      bottomNavigationBar: SafeArea(
+          top: false,
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 12),
+            child: FilledButton(
+                onPressed: busy
+                    ? null
+                    : () async {
+                        setState(() => busy = true);
+                        await guard(c, () async {
+                          await widget.save(Map.of(values));
+                          if (c.mounted) Navigator.pop(c);
+                        });
+                        if (mounted) setState(() => busy = false);
+                      },
+                child: Text(busy ? 'Saving...' : widget.button)),
+          )),
+    );
+  }
 }
 
 String _requiredText(RowData values, String key, String title) {
@@ -155,13 +165,25 @@ List<RowData> _expenseCategories(Store s, [int? current]) => s
 String _monthKey(DateTime date) => dayKey(date).substring(0, 7);
 
 class _BudgetsPage extends ConsumerStatefulWidget {
-  const _BudgetsPage();
+  const _BudgetsPage(
+      {this.initialMonth, this.initialBudget, this.initialCurrency});
+  final String? initialCurrency;
+  final DateTime? initialMonth;
+  final int? initialBudget;
   @override
   ConsumerState<_BudgetsPage> createState() => _BudgetsState();
 }
 
 class _BudgetsState extends ConsumerState<_BudgetsPage> {
-  DateTime selected = DateTime(DateTime.now().year, DateTime.now().month);
+  late DateTime selected =
+      widget.initialMonth ?? _activeBudgetMonth(ref.read(storeProvider));
+
+  DateTime _activeBudgetMonth(Store s) {
+    final now = DateTime.now();
+    return DateTime(
+        now.year, now.month - (now.day < s.budgetCycleStart ? 1 : 0));
+  }
+
   bool archived = false;
 
   int? categoryId(Store s, RowData? row) =>
@@ -178,9 +200,9 @@ class _BudgetsState extends ConsumerState<_BudgetsPage> {
 
   void editBudget(BuildContext c, Store s,
       {RowData? row, bool duplicate = false}) {
-    final monthEnd = DateTime(selected.year, selected.month + 1, 0);
+    final cycle = s.budgetCycle(selected);
     final dates = row == null || duplicate
-        ? (dayKey(selected), dayKey(monthEnd))
+        ? (dayKey(cycle.start), dayKey(shift(cycle.end, -1)))
         : budgetDates(row);
     open(
         c,
@@ -200,7 +222,9 @@ class _BudgetsState extends ConsumerState<_BudgetsPage> {
               'subcategory': row?['subcategory'],
               'rollover': row?['rollover'] ?? 0,
               'thresholds': row?['thresholds'] ?? 7,
-              'currency': row?['currency'] ?? s.pref('currency', 'LKR'),
+              'currency': row?['currency'] ??
+                  widget.initialCurrency ??
+                  s.pref('currency', 'LKR'),
             },
             (f) => [
                   f.text('title', 'Budget name'),
@@ -241,8 +265,14 @@ class _BudgetsState extends ConsumerState<_BudgetsPage> {
           final start = DateTime.parse(v['startDay']);
           if (v['period'] == 'Weekly') v['endDay'] = dayKey(shift(start, 6));
           if (v['period'] == 'Monthly') {
-            v['startDay'] = dayKey(DateTime(start.year, start.month));
-            v['endDay'] = dayKey(DateTime(start.year, start.month + 1, 0));
+            final selectedCycle = s.budgetCycle(start);
+            final previous = row == null || duplicate ? null : budgetDates(row);
+            if (previous == null ||
+                previous.$1 != v['startDay'] ||
+                row?['period'] != 'Monthly') {
+              v['startDay'] = dayKey(selectedCycle.start);
+              v['endDay'] = dayKey(shift(selectedCycle.end, -1));
+            }
           }
           await s.saveBudget({
             ...v,
@@ -263,11 +293,12 @@ class _BudgetsState extends ConsumerState<_BudgetsPage> {
 
   @override
   Widget build(BuildContext c) {
-    final s = ref.watch(storeProvider), currency = s.pref('currency', 'LKR');
+    final s = ref.watch(storeProvider),
+        currency = widget.initialCurrency ?? s.pref('currency', 'LKR');
     final month = _monthKey(selected),
         previousMonth = _monthKey(DateTime(selected.year, selected.month - 1));
-    final start = '$month-01',
-        end = dayKey(DateTime(selected.year, selected.month + 1, 0));
+    final cycle = s.budgetCycle(selected);
+    final start = dayKey(cycle.start), end = dayKey(shift(cycle.end, -1));
     final budgets = s.rows('budgets').where((r) {
       final dates = budgetDates(r);
       return r['currency'] == currency &&
@@ -275,6 +306,9 @@ class _BudgetsState extends ConsumerState<_BudgetsPage> {
           dates.$1.compareTo(end) <= 0 &&
           dates.$2.compareTo(start) >= 0;
     }).toList();
+    if (widget.initialBudget != null)
+      budgets.sort((a, b) => (a['id'] == widget.initialBudget ? 0 : 1)
+          .compareTo(b['id'] == widget.initialBudget ? 0 : 1));
     final previous = s
         .rows('budgets')
         .where((r) =>
@@ -294,11 +328,12 @@ class _BudgetsState extends ConsumerState<_BudgetsPage> {
                     parent['subcategory'] == null &&
                     categoryId(s, parent) == categoryId(s, r)))
             .fold<int>(0, (sum, r) => sum + s.budgetUsage(r).allocation);
-    int spent(String prefix) => financeTotal(
-        s.transactionsInCurrency(currency).where(
-            (r) => r['demo'] != 1 && (r['day'] as String).startsWith(prefix)),
+    int spent(FinancePeriod period) => financeTotal(
+        s
+            .transactionsInCurrency(currency)
+            .where((r) => r['demo'] != 1 && period.contains(r['day'])),
         'Expense');
-    final used = spent(month);
+    final used = spent(cycle);
     return screen(
         'Budgets',
         feed([
@@ -340,10 +375,10 @@ class _BudgetsState extends ConsumerState<_BudgetsPage> {
               'Monthly allocation': s.money(allocation),
               'Spent': s.money(used),
               'Remaining': s.money(allocation - used),
-              'Used': allocation == 0
-                  ? 'No budget'
-                  : '${(used * 100 / allocation).round()}%',
-              'Previous month spent': s.money(spent(previousMonth)),
+              'Used': _reportPercent(
+                  s, allocation == 0 ? null : used * 100 / allocation),
+              'Previous month spent': s.money(spent(
+                  s.budgetCycle(DateTime(selected.year, selected.month - 1)))),
             }),
           if (budgets.isEmpty) note('No budgets for this month.'),
           for (final budget in budgets)
@@ -382,10 +417,11 @@ class _BudgetsState extends ConsumerState<_BudgetsPage> {
                     )),
                 Text("${budget['period']} | ${dates.$1} to ${dates.$2}"),
                 Text(
-                    '${s.money(usage.spent)} of ${s.money(usage.allocation)} | ${(ratio * 100).round()}%'),
+                    '${s.money(usage.spent)} of ${s.money(usage.allocation)} | ${_reportPercent(s, ratio * 100)}'),
                 const SizedBox(height: 8),
-                LinearProgressIndicator(
-                    value: ratio.clamp(0.0, 1.0), color: color),
+                if (!s.privacyMode)
+                  LinearProgressIndicator(
+                      value: ratio.clamp(0.0, 1.0), color: color),
                 note(
                     '${usage.daysLeft} days left | ${s.money(usage.remaining.abs())} ${usage.remaining < 0 ? 'overspent' : 'remaining'}'),
                 Text('Daily average ${s.money(usage.dailySpent)}'),

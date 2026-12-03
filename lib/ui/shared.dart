@@ -35,12 +35,7 @@ Widget link(String title,VoidCallback tap)=>TextButton(onPressed:tap,child:Text(
 Widget filters(List<String> choices,String value,ValueChanged<String> change)=>SingleChildScrollView(scrollDirection:Axis.horizontal,
   child:Row(children:[for(final item in choices) Padding(padding:const EdgeInsets.only(right:8),child:ChoiceChip(label:Text(item),selected:item==value,onSelected:(_)=>change(item)))]));
 String label(Store s,String table,dynamic id)=>s.rows(table).where((r)=>r['id']==id).firstOrNull?['name']??'';
-List<RowData> recent(Store s) => [...s.rows('transactions')]..sort((a, b) {
-  final day = (b['day'] as String).compareTo(a['day']);
-  if (day != 0) return day;
-  final minute = (b['minute'] as int? ?? 0).compareTo(a['minute'] as int? ?? 0);
-  return minute != 0 ? minute : (b['id'] as int).compareTo(a['id'] as int);
-});
+List<RowData> recent(Store s) => [...s.rows('transactions')]..sort(compareFinanceTransactions);
 Widget txTile(BuildContext c, Store s, RowData r) => _transactionTile(c, s, r);
 Set<String> logs(Store s,RowData h)=>{for(final l in s.rows('habit_logs')) if(l['habit']==h['id']) l['day'] as String};
 Widget meter(double ratio)=>Padding(padding:const EdgeInsets.symmetric(vertical:8),child:ClipRRect(borderRadius:BorderRadius.circular(8),child:LinearProgressIndicator(minHeight:7,value:ratio.clamp(0,1).toDouble())));

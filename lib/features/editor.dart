@@ -103,6 +103,10 @@ class _EditorState extends ConsumerState<Editor>{
   }
   @override Widget build(BuildContext c){
     final s=ref.watch(storeProvider);
+    if(s.privacyMode&&widget.row!=null&&(kind=='Account'||(kind=='Goal'&&v['category']=='Financial'))){
+      return Scaffold(appBar:AppBar(title:Text(kind),actions:[_reportPrivacyButton(c,s)]),
+        body:SafeArea(child:feed([note('Reveal financial amounts to edit this record.')])));
+    }
     final widgets=<Widget>[
       field('name',kind=='Task'?'Title':'Name'),
       if(kind=='Account')...[

@@ -88,22 +88,31 @@ class _SettingsState extends ConsumerState<SettingsPage>{
     s.hasPin=enable;await s.refresh();
   }
   Future<void> backup(Store s,bool restore)async{
-    Uint8List? bytes;
-    if(restore){
-      bytes=await Vault.device.invokeMethod<Uint8List>('open');
-      if(bytes==null||!mounted)return;
-    }
+    if (restore && !await verify(s)) return;
+    if (!mounted) return;
+    final bytes = restore ? await Vault.device.invokeMethod<Uint8List>('open') : null;
+    if (!mounted || (restore && bytes == null)) return;
     final pass=await prompt(context,restore?'Backup passphrase':'Create backup passphrase (10+ characters)',secret:true);
     if(pass==null||!mounted)return;
     if(pass.length<10)throw StateError('Use a passphrase of at least 10 characters.');
     if(restore){
       final decoded=await Vault.unseal(pass,bytes!);
-      if(!mounted||!await confirm(context,'Replace current records?','Restore replaces all records and preferences. Your device PIN is kept.'))return;
-      await s.restore(decoded);
+      if(!mounted||!await confirm(context,'Replace current records?',
+        'Restore replaces all records and preferences after validation. Your device pattern is kept.'))return;
+      await s.restoreFinanceBackup(decoded, (content) async {
+        final path = await Vault.device.invokeMethod<String>('restoreReceipt', content);
+        if (path == null) throw StateError('Could not restore a receipt image');
+        return path;
+      }, (path) async { await _deleteManagedImage(path); });
     }else{
       if(await prompt(context,'Confirm backup passphrase',secret:true)!=pass)throw StateError('Passphrases did not match');
-      final encrypted=await Vault.seal(pass,{'version':schemaVersion,'data':s.data});
-      if(encrypted.length>32*1024*1024)throw StateError('Backup exceeds 32 MB');
+      final result = await s.createFinanceBackup((path) =>
+        Vault.device.invokeMethod<Uint8List>('readReceipt', {'path':path}));
+      if (!mounted) return;
+      if (result.missing > 0 && !await confirm(context,'Some receipt files are unavailable',
+          '${result.missing} receipt files could not be found. Save the remaining records and receipts?')) return;
+      final encrypted=await Vault.seal(pass,result.backup);
+      if(encrypted.length>financeBackupLimit)throw StateError('Backup exceeds 32 MB');
       if(await Vault.device.invokeMethod<bool>('save',encrypted)!=true)return;
     }
     if(mounted)message(context,restore?'Backup restored':'Encrypted backup saved');
