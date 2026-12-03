@@ -87,14 +87,53 @@ int workoutMilliseconds(RowData session, int now, {bool active = false}) {
       .clamp(0, 1 << 53);
 }
 
-double workoutLoadKg(RowData set, RowData exercise) =>
-    (set['load'] as int) / 100 * (exercise['unit'] == 'lb' ? 0.45359237 : 1);
+bool isManualWorkout(RowData session) => session['manual_key'] != null;
+bool isActiveWorkout(RowData session) =>
+    session['ended'] == null && !isManualWorkout(session);
+bool isCompletedWorkout(RowData session) => !isActiveWorkout(session);
+
+int compareWorkoutHistory(RowData a, RowData b) {
+  final date = (b['day'] as String).compareTo(a['day'] as String);
+  if (date != 0) return date;
+  final aEnd = a['ended'] as int?;
+  final bEnd = b['ended'] as int?;
+  if (aEnd != null && bEnd != null) {
+    final finish = bEnd.compareTo(aEnd);
+    if (finish != 0) return finish;
+  }
+  if (aEnd != null || bEnd != null) return aEnd != null ? -1 : 1;
+  return (b['id'] as int).compareTo(a['id'] as int);
+}
+
+int? recordedWorkoutSeconds(RowData session, {int? now}) {
+  if (isManualWorkout(session)) {
+    return session['duration_estimated'] == 1
+        ? null
+        : session['duration_seconds'] as int?;
+  }
+  return workoutMilliseconds(
+          session, now ?? DateTime.now().millisecondsSinceEpoch,
+          active: true) ~/
+      1000;
+}
+
+bool isCompletedWorkoutSet(RowData set) =>
+    set['completed_at'] != null || set['manual'] == 1;
+
+double? workoutLoadKg(RowData set, RowData exercise) {
+  final load = set['load'] as int?;
+  return load == null
+      ? null
+      : load / 100 * (exercise['unit'] == 'lb' ? 0.45359237 : 1);
+}
 
 double workoutVolumeKg(RowData set, RowData exercise) =>
     workoutTracking(exercise) == 'weight' &&
             exercise['unit'] != 'bodyweight' &&
-            set['completed_at'] != null
-        ? workoutLoadKg(set, exercise) * (set['reps'] as int)
+            isCompletedWorkoutSet(set) &&
+            set['load'] != null &&
+            set['reps'] != null
+        ? workoutLoadKg(set, exercise)! * (set['reps'] as int)
         : 0;
 
 int workoutSetSeconds(RowData set, int now) {
@@ -111,7 +150,9 @@ class WorkoutRecords {
     late int id;
     await store.write((t) async {
       final active = await t.query('workout_sessions',
-          where: 'ended IS NULL', orderBy: 'started DESC, id DESC', limit: 1);
+          where: 'ended IS NULL AND manual_key IS NULL',
+          orderBy: 'started DESC, id DESC',
+          limit: 1);
       if (active.isNotEmpty) {
         id = active.first['id'] as int;
         return;
@@ -167,7 +208,8 @@ class WorkoutRecords {
           {int? timestamp}) =>
       store.write((t) async {
         final session = (await t.query('workout_sessions',
-                where: 'id=? AND ended IS NULL', whereArgs: [id]))
+                where: 'id=? AND ended IS NULL AND manual_key IS NULL',
+                whereArgs: [id]))
             .firstOrNull;
         if (session != null)
           await action(
@@ -382,7 +424,9 @@ class WorkoutRecords {
         final session =
             (await t.query('workout_sessions', where: 'id=?', whereArgs: [id]))
                 .firstOrNull;
-        if (session == null || (session['ended'] != null) != historical) return;
+        if (session == null ||
+            isManualWorkout(session) ||
+            isCompletedWorkout(session) != historical) return;
         await t.update('workout_sets', fields,
             where:
                 'id=? AND session=?${historical ? ' AND completed_at IS NOT NULL' : ''}',
@@ -429,9 +473,11 @@ class WorkoutRecords {
 
   Future<void> delete(int id, {required bool historical}) =>
       store.write((t) async {
-        final condition = historical ? 'IS NOT NULL' : 'IS NULL';
+        final condition = historical
+            ? '(ended IS NOT NULL OR manual_key IS NOT NULL)'
+            : '(ended IS NULL AND manual_key IS NULL)';
         final rows = await t.query('workout_sessions',
-            where: 'id=? AND ended $condition', whereArgs: [id]);
+            where: 'id=? AND $condition', whereArgs: [id]);
         if (rows.isEmpty) return;
         await t.delete('workout_sets', where: 'session=?', whereArgs: [id]);
         await t.delete('workout_session_exercises',

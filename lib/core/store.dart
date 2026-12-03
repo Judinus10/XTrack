@@ -13,6 +13,7 @@ part 'demo.dart';
 part 'measurement_records.dart';
 part 'exercise_seed.dart';
 part 'workout_records.dart';
+part 'manual_workouts.dart';
 
 final storeProvider = ChangeNotifierProvider<Store>(
     (ref) => throw StateError('Store not initialized'));
@@ -51,7 +52,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 16;
+const schemaVersion = 17;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -107,8 +108,11 @@ class Store extends ChangeNotifier {
     await _ensureBaseTables(db, to);
     for (var v = from + 1; v <= to; v++) {
       if (v == 10) {
-        await _migrateWorkoutTables(db);
-      } else if (v != 15 || to == 15) {
+        await _migrateWorkoutTables(db, manualWorkouts: to >= 17);
+      } else if (v == 17) {
+        if (await _workoutSchemaNeedsRepair(db))
+          await _migrateWorkoutTables(db);
+      } else if (v != 15 || to < schemaVersion) {
         await _applyAsset(db, v, repairOnly: v == 9 && to >= 14);
       }
     }
@@ -270,7 +274,12 @@ class Store extends ChangeNotifier {
       'rest_set',
       'rest_remaining',
       'description',
-      'planned_minutes'
+      'planned_minutes',
+      'manual_key',
+      'manual_mode',
+      'location',
+      'duration_seconds',
+      'duration_estimated'
     ],
     'workout_session_exercises': [
       'id',
@@ -291,7 +300,8 @@ class Store extends ChangeNotifier {
       'started_at',
       'completed_at',
       'effort',
-      'details'
+      'details',
+      'manual'
     ],
     'body_measurements': [
       'id',
@@ -485,7 +495,7 @@ class Store extends ChangeNotifier {
   static Future<void> _ensureBaseTables(
       DatabaseExecutor db, int throughVersion) async {
     for (var version = 1; version <= throughVersion; version++) {
-      if (version == 10) continue;
+      if (version == 10 || version == 17) continue;
       final sql = await rootBundle.loadString('assets/v$version.sql');
       for (var statement in sql
           .split(';')
@@ -510,6 +520,19 @@ class Store extends ChangeNotifier {
   }
 
   static Future<bool> _workoutSchemaNeedsRepair(DatabaseExecutor db) async {
+    final sessionColumns =
+        await db.rawQuery('PRAGMA table_info(workout_sessions)');
+    final setColumns = await db.rawQuery('PRAGMA table_info(workout_sets)');
+    final sessionFields =
+        sessionColumns.map((column) => column['name']).toSet();
+    if (!sessionFields.containsAll([
+          'manual_key',
+          'manual_mode',
+          'location',
+          'duration_seconds',
+          'duration_estimated'
+        ]) ||
+        !setColumns.any((row) => row['name'] == 'manual')) return true;
     final backups = [
       for (final table in _workoutTables) 'xtrack_${table}_backup'
     ];
@@ -534,7 +557,8 @@ class Store extends ChangeNotifier {
     return false;
   }
 
-  static Future<void> _migrateWorkoutTables(DatabaseExecutor db) async {
+  static Future<void> _migrateWorkoutTables(DatabaseExecutor db,
+      {bool manualWorkouts = true}) async {
     final rowsByTable = <String, List<Map<String, Object?>>>{};
     for (final table in _workoutTables) {
       final records = <String, Map<String, Object?>>{};
@@ -632,7 +656,7 @@ class Store extends ChangeNotifier {
         weekday INTEGER,
         day TEXT NOT NULL,
         banner_asset TEXT NOT NULL DEFAULT '',
-        started INTEGER NOT NULL,
+        started INTEGER ${manualWorkouts ? '' : 'NOT NULL'},
         ended INTEGER,
         active_exercise INTEGER,
         notes TEXT NOT NULL DEFAULT '',
@@ -645,6 +669,16 @@ class Store extends ChangeNotifier {
         rest_remaining INTEGER,
         description TEXT NOT NULL DEFAULT '',
         planned_minutes INTEGER
+        ${manualWorkouts ? '''
+        , manual_key TEXT UNIQUE
+        , manual_mode TEXT CHECK(manual_mode IN ('entire', 'selected'))
+        , location TEXT
+        , duration_seconds INTEGER CHECK(duration_seconds > 0)
+        , duration_estimated INTEGER NOT NULL DEFAULT 0
+        , CHECK((manual_key IS NULL AND started IS NOT NULL)
+             OR (manual_key IS NOT NULL AND manual_mode IS NOT NULL
+                 AND started IS NULL AND ended IS NULL))
+        ''' : ''}
       )
     ''');
     await db.execute('''
@@ -664,13 +698,18 @@ class Store extends ChangeNotifier {
         session INTEGER NOT NULL REFERENCES workout_sessions(id) ON DELETE CASCADE,
         exercise INTEGER NOT NULL REFERENCES exercise_catalog(id),
         set_no INTEGER NOT NULL,
-        reps INTEGER NOT NULL CHECK(reps>0),
-        load INTEGER NOT NULL DEFAULT 0 CHECK(load>=0),
-        elapsed_seconds INTEGER NOT NULL DEFAULT 0 CHECK(elapsed_seconds>=0),
+        reps INTEGER ${manualWorkouts ? '' : 'NOT NULL'} CHECK(reps>0),
+        load INTEGER ${manualWorkouts ? '' : 'NOT NULL'} DEFAULT 0 CHECK(load>=0),
+        elapsed_seconds INTEGER ${manualWorkouts ? '' : 'NOT NULL'} DEFAULT 0 CHECK(elapsed_seconds>=0),
         started_at INTEGER,
         completed_at INTEGER,
         effort REAL,
         details TEXT NOT NULL DEFAULT '{}',
+        ${manualWorkouts ? '''
+        manual INTEGER NOT NULL DEFAULT 0 CHECK(manual IN (0, 1)),
+        CHECK((manual = 0 AND reps IS NOT NULL AND load IS NOT NULL AND elapsed_seconds IS NOT NULL)
+          OR (manual = 1 AND started_at IS NULL AND completed_at IS NULL AND elapsed_seconds IS NULL)),
+        ''' : ''}
         UNIQUE(session,exercise,set_no)
       )
     ''');
@@ -686,6 +725,18 @@ class Store extends ChangeNotifier {
     for (final table in _workoutTables) {
       for (final row in rowsByTable[table]!) {
         final values = Map<String, Object?>.from(row)..remove('__present');
+        if (!manualWorkouts && table == 'workout_sessions') {
+          for (final column in [
+            'manual_key',
+            'manual_mode',
+            'location',
+            'duration_seconds',
+            'duration_estimated'
+          ]) {
+            values.remove(column);
+          }
+        }
+        if (!manualWorkouts && table == 'workout_sets') values.remove('manual');
         await db.insert(table, values);
       }
     }
@@ -693,6 +744,7 @@ class Store extends ChangeNotifier {
         'CREATE INDEX IF NOT EXISTS workout_sessions_day ON workout_sessions(day,started)');
     await db.execute(
         'CREATE INDEX IF NOT EXISTS workout_sets_exercise ON workout_sets(exercise,session)');
+    if (manualWorkouts) await _applyAsset(db, 15, repairOnly: true);
   }
 
   static Map<String, Object?> _normalizeWorkoutRow(
@@ -763,11 +815,14 @@ class Store extends ChangeNotifier {
           throw StateError(
               'Cannot preserve a workout_sessions record without its day');
         }
+        final manualKey = value(['manual_key']) as String?;
         return {
           'id': id,
           'template': integer(['template', 'template_id']),
           'name': text(['name', 'title']),
-          'weekday': integer(['weekday']) ?? _weekdayFromDate(day),
+          'weekday': source.containsKey('weekday')
+              ? integer(['weekday'])
+              : _weekdayFromDate(day),
           'day': day,
           'banner_asset': text([
             'banner_asset',
@@ -777,7 +832,9 @@ class Store extends ChangeNotifier {
             'hero_image',
             'image'
           ]),
-          'started': integer(['started', 'started_at']) ?? 0,
+          'started': manualKey == null
+              ? integer(['started', 'started_at']) ?? 0
+              : null,
           'ended': integer(['ended', 'ended_at']),
           'active_exercise': integer(['active_exercise']),
           'notes': text(['notes']),
@@ -790,6 +847,11 @@ class Store extends ChangeNotifier {
           'rest_remaining': integer(['rest_remaining']),
           'description': text(['description']),
           'planned_minutes': integer(['planned_minutes']),
+          'manual_key': manualKey,
+          'manual_mode': value(['manual_mode']),
+          'location': value(['location']),
+          'duration_seconds': integer(['duration_seconds']),
+          'duration_estimated': integer(['duration_estimated']) ?? 0,
         };
       case 'workout_session_exercises':
         final session = integer(['session', 'session_id']);
@@ -810,7 +872,10 @@ class Store extends ChangeNotifier {
         final session = integer(['session', 'session_id']);
         final exercise = integer(['exercise', 'exercise_id']);
         final reps = integer(['reps']);
-        if (session == null || exercise == null || reps == null || reps < 1) {
+        final manual = integer(['manual']) ?? 0;
+        if (session == null ||
+            exercise == null ||
+            (manual == 0 && (reps == null || reps < 1))) {
           throw StateError(
               'Cannot preserve a workout_sets record with invalid session, exercise, or reps');
         }
@@ -821,14 +886,18 @@ class Store extends ChangeNotifier {
           'exercise': exercise,
           'set_no': integer(['set_no', 'set_number']) ?? 1,
           'reps': reps,
-          'load': integer(['load', 'weight']) ?? 0,
-          'elapsed_seconds': integer(['elapsed_seconds']) ?? 0,
+          'load': manual == 0
+              ? integer(['load', 'weight']) ?? 0
+              : integer(['load', 'weight']),
+          'elapsed_seconds':
+              manual == 0 ? integer(['elapsed_seconds']) ?? 0 : null,
           'started_at': integer(['started_at']),
           'completed_at': integer(['completed_at']),
           'effort': effort is num
               ? effort.toDouble()
               : (effort is String ? double.tryParse(effort) : null),
           'details': value(['details'])?.toString() ?? '{}',
+          'manual': manual,
         };
       case 'workout_schedule':
         final weekday = integer(['weekday', 'day_of_week']);
@@ -916,6 +985,11 @@ class Store extends ChangeNotifier {
           if (has(['rest_remaining'])) 'rest_remaining',
           if (has(['description'])) 'description',
           if (has(['planned_minutes'])) 'planned_minutes',
+          if (has(['manual_key'])) 'manual_key',
+          if (has(['manual_mode'])) 'manual_mode',
+          if (has(['location'])) 'location',
+          if (has(['duration_seconds'])) 'duration_seconds',
+          if (has(['duration_estimated'])) 'duration_estimated',
         };
       case 'workout_session_exercises':
         return {
@@ -939,6 +1013,7 @@ class Store extends ChangeNotifier {
           if (has(['completed_at'])) 'completed_at',
           if (has(['effort'])) 'effort',
           if (has(['details'])) 'details',
+          if (has(['manual'])) 'manual',
         };
       case 'workout_schedule':
         return {
@@ -969,7 +1044,7 @@ class Store extends ChangeNotifier {
 
   static Future<void> _applyAsset(DatabaseExecutor db, int version,
       {bool repairOnly = false}) async {
-    if (version == 10) return;
+    if (version == 10 || version == 17) return;
     final sql = await rootBundle.loadString('assets/v$version.sql');
     for (var stmt
         in sql.split(';').map((s) => s.trim()).where((s) => s.isNotEmpty)) {
@@ -1100,8 +1175,8 @@ class Store extends ChangeNotifier {
   Future<void> resumed() {
     final job = _pending.then((_) async {
       await refresh();
-      if (pref('notifications', '0') == '1' ||
-          pref('body_notify', '0') == '1') await sync();
+      if (pref('notifications', '0') == '1' || pref('body_notify', '0') == '1')
+        await sync();
     });
     _pending = job.catchError((Object _) {});
     return job;
@@ -1251,7 +1326,7 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
                 .contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];

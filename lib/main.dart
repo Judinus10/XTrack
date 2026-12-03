@@ -20,6 +20,7 @@ part 'features/personal.dart';
 part 'features/body_measurements.dart';
 part 'features/workouts.dart';
 part 'features/workout_session.dart';
+part 'features/manual_workout.dart';
 part 'features/workout_progress.dart';
 part 'features/exercise_library.dart';
 part 'features/dashboard.dart';

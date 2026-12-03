@@ -15,9 +15,11 @@ class _GymSession {
   }
 
   List<RowData> forExercise(Object? id) => _byExercise[id] ?? const [];
+  bool get manual => isManualWorkout(row);
   late final List<RowData> completed =
-      sets.where((set) => set['completed_at'] != null).toList();
+      sets.where(isCompletedWorkoutSet).toList();
   bool exerciseDone(RowData item) {
+    if (manual) return item['skipped'] != 1;
     final planned = forExercise(item['exercise']);
     return item['skipped'] != 1 &&
         planned.isNotEmpty &&
@@ -25,8 +27,12 @@ class _GymSession {
   }
 
   int get finishedExercises => exercises.where(exerciseDone).length;
-  int get performedExercises =>
-      completed.map((set) => set['exercise']).toSet().length;
+  bool performed(Object? id) => manual
+      ? exercises.any((item) => item['exercise'] == id && exerciseDone(item))
+      : forExercise(id).any(isCompletedWorkoutSet);
+  int get performedExercises => manual
+      ? finishedExercises
+      : completed.map((set) => set['exercise']).toSet().length;
   int get skipped => exercises.where((item) => item['skipped'] == 1).length;
 }
 
@@ -67,12 +73,11 @@ class _GymData {
       }
       sessions.add(_GymSession(row, exercises, sessionSets));
     }
-    sessions.sort(
-        (a, b) => (b.row['started'] as int).compareTo(a.row['started'] as int));
+    sessions.sort((a, b) => compareWorkoutHistory(a.row, b.row));
   }
   final sessions = <_GymSession>[];
   Iterable<_GymSession> get history =>
-      sessions.where((session) => session.row['ended'] != null);
+      sessions.where((session) => isCompletedWorkout(session.row));
 }
 
 RowData _definition(RowData item) => item['definition'] as RowData;
@@ -88,41 +93,53 @@ class _GymTotals {
     for (final session in sessions) {
       workouts++;
       days.add(session.row['day']);
-      final ended =
-          session.row['ended'] as int? ?? DateTime.now().millisecondsSinceEpoch;
-      seconds += workoutMilliseconds(session.row, ended, active: true) ~/ 1000;
+      final duration = recordedWorkoutSeconds(session.row);
+      if (duration != null) {
+        seconds += duration;
+        durations++;
+      }
       for (final item in session.exercises) {
         final exercise = _definition(item);
         for (final set in session.forExercise(item['exercise'])) {
-          if (set['completed_at'] == null) continue;
+          if (!isCompletedWorkoutSet(set)) continue;
           sets++;
-          if (_usesReps(workoutTracking(exercise))) reps += set['reps'] as int;
+          if (_usesReps(workoutTracking(exercise)))
+            reps += set['reps'] as int? ?? 0;
+          hasVolume = hasVolume ||
+              (workoutTracking(exercise) == 'weight' &&
+                  exercise['unit'] != 'bodyweight' &&
+                  set['load'] != null &&
+                  set['reps'] != null);
           volume += workoutVolumeKg(set, exercise);
         }
       }
     }
   }
-  int workouts = 0, seconds = 0, sets = 0, reps = 0;
+  int workouts = 0, seconds = 0, durations = 0, sets = 0, reps = 0;
   double volume = 0;
+  bool hasVolume = false;
   final days = <Object?>{};
 }
 
 String _setResult(RowData set, RowData exercise) {
   final type = workoutTracking(exercise);
   final details = workoutMetadata(set['details']);
-  final load = set['load'] as int? ?? 0;
+  final load = set['load'] as int?;
   return [
-    if (type == 'assisted')
+    if (type == 'assisted' && load != null)
       '${decimal(load)} ${_setUnit(exercise)} assistance'
-    else if (type == 'weight' || (type == 'reps' && load > 0))
+    else if (load != null && (type == 'weight' || (type == 'reps' && load > 0)))
       '${decimal(load)} ${_setUnit(exercise)}${type == 'reps' ? ' added' : ''}',
-    if (_usesReps(type)) '${set['reps']} reps',
+    if (_usesReps(type) && set['reps'] != null) '${set['reps']} reps',
     if (details['metres'] case final num metres when metres > 0)
       '${_gymNumber(metres / 1000)} km',
     if (details['speed'] case final num speed) '${_gymNumber(speed)} km/h',
     if (details['incline'] case final num incline)
       '${_gymNumber(incline)}% incline',
-    _durationText(set['elapsed_seconds'] as int? ?? 0),
+    if (set['elapsed_seconds'] case final int seconds)
+      _durationText(seconds)
+    else
+      'Not Tracked',
     if (details['rest_seconds'] case final int rest)
       '${_durationText(rest)} rest',
     if (details['notes'] case final String text when text.isNotEmpty) text,
@@ -326,7 +343,7 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
               .sessions
               .where((row) => row.id == widget.sessionId)
               .firstOrNull;
-          if (session != null && session.row['ended'] == null)
+          if (session != null && isActiveWorkout(session.row))
             _run(() => _finish(store, session));
         }
       });
@@ -414,7 +431,7 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
         data.sessions.where((item) => item.id == widget.sessionId).firstOrNull;
     if (session == null)
       return screen('Workout', feed([note('Workout unavailable.')]));
-    if (session.row['ended'] != null) return WorkoutSummaryPage(session.id);
+    if (isCompletedWorkout(session.row)) return WorkoutSummaryPage(session.id);
     final records = WorkoutRecords(store);
     final paused = session.row['paused_at'] != null;
     final order = session.exercises;
@@ -429,8 +446,7 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
     final skipped = item?['skipped'] == 1;
     final image = exercise['image_asset'] as String?;
     final prior = data.history
-        .where((row) =>
-            row.forExercise(id).any((set) => set['completed_at'] != null))
+        .where((row) => row.forExercise(id).any(isCompletedWorkoutSet))
         .firstOrNull;
     void select(RowData row) =>
         _run(() => records.select(session.id, row['exercise'] as int));
@@ -507,9 +523,8 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
                   title: const Text('Previous performance'),
                   subtitle: Text(prior.row['day'] as String),
                   children: [
-                    for (final set in prior
-                        .forExercise(id)
-                        .where((row) => row['completed_at'] != null))
+                    for (final set
+                        in prior.forExercise(id).where(isCompletedWorkoutSet))
                       ListTile(
                           title: Text(_setResult(
                               set,

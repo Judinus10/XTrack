@@ -602,7 +602,7 @@ class LifeHub extends ConsumerWidget {
         .where((r) => r['weekday'] == now.weekday)
         .firstOrNull;
     final activeWorkout =
-        s.rows('workout_sessions').where((r) => r['ended'] == null).firstOrNull;
+        s.rows('workout_sessions').where(isActiveWorkout).firstOrNull;
     final goals = s.rows('goals');
     final journalCount =
         s.rows('personal_logs').where((r) => r['kind'] == 'Journal').length;
@@ -620,7 +620,7 @@ class LifeHub extends ConsumerWidget {
           .map((r) => r['day'] as String),
       ...s
           .rows('workout_sessions')
-          .where((r) => inThisWeek(r['day']))
+          .where((r) => isCompletedWorkout(r) && inThisWeek(r['day']))
           .map((r) => r['day'] as String)
     };
     Widget habitList() {

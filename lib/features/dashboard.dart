@@ -58,15 +58,17 @@ class Dashboard extends ConsumerWidget{
 Widget? _homeGym(BuildContext c, Store store, DateTime now, VoidCallback? onGym) {
   final schedule = store.rows('workout_schedule');
   final sessions = store.rows('workout_sessions');
-  final active = sessions.where((row) => row['ended'] == null).lastOrNull;
-  if (active == null && schedule.isEmpty && store.rows('workout_templates').isEmpty) return null;
+  final active = sessions.where(isActiveWorkout).lastOrNull;
   final assignment = schedule.where((row) => row['weekday'] == now.weekday).firstOrNull;
   final routine = store.rows('workout_templates')
       .where((row) => row['id'] == assignment?['template']).firstOrNull;
-  final completed = sessions.where((row) => row['ended'] != null && row['day'] == dayKey(now)).toList();
+  final completed = sessions.where((row) => isCompletedWorkout(row) && row['day'] == dayKey(now)).toList()
+    ..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
+  final latest = completed.firstOrNull;
+  if (active == null && latest == null && schedule.isEmpty && store.rows('workout_templates').isEmpty) return null;
   return panel(c, [
     heading('Gym', action: onGym == null ? null : link('Open Gym', onGym)),
-    Text(active?['name'] as String? ?? routine?['name'] as String? ??
+    Text(active?['name'] as String? ?? routine?['name'] as String? ?? latest?['name'] as String? ??
       (assignment?['rest'] == 1 ? 'Rest day' : 'No workout assigned')),
     if (completed.isNotEmpty)
       Text('${completed.length} workout${completed.length == 1 ? '' : 's'} completed today'),
@@ -82,6 +84,12 @@ Widget? _homeGym(BuildContext c, Store store, DateTime now, VoidCallback? onGym)
         }),
         icon: const Icon(Icons.play_arrow),
         label: Text(active == null ? 'Start workout' : 'Resume workout'),
+      ),
+    if (latest != null)
+      TextButton.icon(
+        onPressed: () => open<void>(c, WorkoutSummaryPage(latest['id'], historical: true)),
+        icon: const Icon(Icons.history),
+        label: const Text('View today’s workout'),
       ),
   ]);
 }

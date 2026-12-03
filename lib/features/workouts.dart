@@ -784,18 +784,10 @@ Future<void> _startOrResumeWorkout(
     BuildContext c, Store s, RowData template) async {
   final current = s
       .rows('workout_sessions')
-      .where((row) => row['ended'] == null)
+      .where(isActiveWorkout)
       .firstOrNull;
   if (current != null && current['template'] != template['id']) {
-    final choice = await choose(c, 'Workout already in progress', [
-      'Resume workout',
-      'Review and end workout',
-    ]);
-    if (choice == null || !c.mounted) return;
-    await open<void>(
-        c,
-        WorkoutSessionPage(current['id'],
-            reviewOnOpen: choice == 'Review and end workout'));
+    await _resolveActiveWorkout(c, current['id'] as int);
     return;
   }
   final id =
@@ -934,7 +926,7 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
             .where((r) => r['id'] == templateId)
             .firstOrNull;
     final active =
-        s.rows('workout_sessions').where((r) => r['ended'] == null).firstOrNull;
+        s.rows('workout_sessions').where(isActiveWorkout).firstOrNull;
 
     Widget workoutSection() {
       final plans = workout == null
@@ -947,7 +939,7 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
           plans.fold<int>(0, (n, r) => n + (r['target_sets'] as int));
       final completed = s
           .rows('workout_sessions')
-          .where((r) => r['ended'] != null && r['day'] == today)
+          .where((r) => isCompletedWorkout(r) && r['day'] == today)
           .isNotEmpty;
       final muscleText = (workout?['muscle_groups'] as String? ?? '').trim();
       return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
@@ -1047,22 +1039,20 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
               onPressed: () => open<void>(c, WorkoutSessionPage(active['id'])),
               icon: const Icon(Icons.play_arrow),
               label: const Text('Resume workout')),
-        if (s
-                .rows('workout_sessions')
-                .where((row) => row['ended'] != null)
-                .fold<RowData?>(
-                    null,
-                    (latest, row) => latest == null ||
-                            (row['ended'] as int) > (latest['ended'] as int)
-                        ? row
-                        : latest)
+        OutlinedButton.icon(
+          onPressed: () => _openManualWorkout(c, s, routineId: templateId),
+          icon: const Icon(Icons.check_circle_outline),
+          label: const Text('Mark Workout as Done'),
+        ),
+        if ((s.rows('workout_sessions').where(isCompletedWorkout).toList()
+              ..sort(compareWorkoutHistory)).firstOrNull
             case final recent?)
           ListTile(
               leading: const Icon(Icons.history),
               title: Text(recent['name']),
               subtitle: Text(
                 'Recent workout · ${recent['day']} · '
-                '${_durationText(workoutMilliseconds(recent, recent['ended'] as int, active: true) ~/ 1000)} active',
+                '${_workoutDurationLabel(recent)}',
               ),
               onTap: () => open<void>(
                   c, WorkoutSummaryPage(recent['id'], historical: true))),
@@ -1096,7 +1086,7 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
                   dayKey(weekStart.add(Duration(days: day - 1)));
               final done = s
                   .rows('workout_sessions')
-                  .any((r) => r['ended'] != null && r['day'] == dayKeyForWeek);
+                  .any((r) => isCompletedWorkout(r) && r['day'] == dayKeyForWeek);
               return ListTile(
                 contentPadding: EdgeInsets.zero,
                 leading: CircleAvatar(
@@ -1315,7 +1305,7 @@ class WorkoutPlanPage extends ConsumerWidget {
       ..sort((a, b) => (a['position'] as int).compareTo(b['position'] as int));
     final active = s
         .rows('workout_sessions')
-        .where((r) => r['template'] == templateId && r['ended'] == null)
+        .where((r) => r['template'] == templateId && isActiveWorkout(r))
         .firstOrNull;
     final totalSets =
         items.fold<int>(0, (n, r) => n + (r['target_sets'] as int));

@@ -51,13 +51,25 @@ Widget _gymPeriod(
 
 Widget _historyTile(BuildContext c, _GymSession session) {
   final totals = _GymTotals([session]);
+  final row = session.row;
   return ListTile(
-    title: Text(session.row['name'] as String),
+    title: Text(row['name'] as String),
     leading: const Icon(Icons.history),
-    subtitle:
-        Text('${session.row['day']} · ${_durationText(totals.seconds)} active\n'
-            '${session.finishedExercises} exercises · ${totals.sets} sets'
-            '${totals.volume > 0 ? ' · ${_gymNumber(totals.volume)} kg' : ''}'),
+    subtitle: Text([
+      '${row['day']} · ${_workoutDurationLabel(row)}',
+      _workoutMethod(row),
+      if (session.manual) ...[
+        session.exercises
+            .where(session.exerciseDone)
+            .map((item) => _exerciseName(_definition(item)))
+            .join(', '),
+        if ((row['location'] as String? ?? '').isNotEmpty)
+          row['location'] as String,
+        if ((row['notes'] as String? ?? '').isNotEmpty) row['notes'] as String,
+      ] else
+        '${session.finishedExercises} exercises · ${totals.sets} sets'
+            '${totals.volume > 0 ? ' · ${_gymNumber(totals.volume)} kg' : ''}',
+    ].join('\n')),
     trailing: const Icon(Icons.chevron_right),
     onTap: () =>
         open<void>(c, WorkoutSummaryPage(session.id, historical: true)),
@@ -94,7 +106,9 @@ class _GymHistoryState extends ConsumerState<GymHistory> {
           routineKey(session) != routine) return false;
       final searchable = exerciseNameKey([
         session.row['name'],
-        for (final item in session.exercises) _exerciseName(_definition(item)),
+        for (final item in session.exercises)
+          if (!session.manual || session.exerciseDone(item))
+            _exerciseName(_definition(item)),
       ].join(' '));
       return exerciseNameKey(query).split(' ').every(searchable.contains);
     }).toList();
@@ -159,19 +173,21 @@ class WorkoutSummaryPage extends ConsumerWidget {
           'Workout summary', feed([note('Workout summary unavailable.')]));
     final row = session.row;
     final totals = _GymTotals([session]);
-    final end = row['ended'] as int;
-    final startDate =
-        DateTime.fromMillisecondsSinceEpoch(row['started'] as int);
-    final finishDate = DateTime.fromMillisecondsSinceEpoch(end);
+    final end = row['ended'] as int?;
     final time = MaterialLocalizations.of(c);
     final achieved = <String>[];
-    if (!historical) {
+    if (!historical && end != null) {
       for (final item in session.exercises) {
         final exercise = item['exercise'];
         final current = _exerciseRecords([session], exercise);
         final prior = _exerciseRecords(
             data.history.where((other) =>
-                (other.row['ended'] as int) < end && other.id != sessionId),
+                other.id != sessionId &&
+                (other.manual
+                    ? (other.row['day'] as String)
+                            .compareTo(row['day'] as String) <
+                        0
+                    : (other.row['ended'] as int) < end)),
             exercise);
         for (final record in current.entries) {
           final old = prior[record.key];
@@ -191,7 +207,11 @@ class WorkoutSummaryPage extends ConsumerWidget {
           actions: [
             if (historical)
               PopupMenuButton<String>(
-                onSelected: (_) => guard(c, () async {
+                onSelected: (action) => guard(c, () async {
+                  if (action == 'edit') {
+                    await open<int>(c, _ManualWorkoutPage(session: session));
+                    return;
+                  }
                   if (!await confirm(c, 'Delete this workout?',
                       'The session and its recorded sets will be removed from history and progress.'))
                     return;
@@ -199,8 +219,12 @@ class WorkoutSummaryPage extends ConsumerWidget {
                       .delete(sessionId, historical: true);
                   if (c.mounted) Navigator.pop(c);
                 }),
-                itemBuilder: (_) => const [
-                  PopupMenuItem(value: 'delete', child: Text('Delete workout'))
+                itemBuilder: (_) => [
+                  if (session.manual)
+                    const PopupMenuItem(
+                        value: 'edit', child: Text('Edit manual workout')),
+                  const PopupMenuItem(
+                      value: 'delete', child: Text('Delete workout'))
                 ],
               ),
           ]),
@@ -214,22 +238,35 @@ class WorkoutSummaryPage extends ConsumerWidget {
                 child: workoutBanner(row['banner_asset'])),
           heading(!historical ? 'Workout completed' : row['name'] as String),
           if (!historical) Text(row['name'] as String),
-          Text(
-              '${row['day']} · ${time.formatTimeOfDay(TimeOfDay.fromDateTime(startDate))} to '
-              '${time.formatTimeOfDay(TimeOfDay.fromDateTime(finishDate))}'),
+          Text(_workoutMethod(row)),
+          if (session.manual) ...[
+            Text(row['day'] as String),
+            if ((row['location'] as String? ?? '').isNotEmpty)
+              Text('Location: ${row['location']}'),
+            Text(row['manual_mode'] == 'entire'
+                ? 'Entire routine'
+                : 'Selected exercises'),
+          ] else
+            Text(
+                '${row['day']} · ${time.formatTimeOfDay(TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(row['started'] as int)))} to '
+                '${time.formatTimeOfDay(TimeOfDay.fromDateTime(DateTime.fromMillisecondsSinceEpoch(end!)))}'),
           if ((row['description'] as String? ?? '').isNotEmpty)
             note(row['description'] as String),
-          if ((row['planned_minutes'] as int? ?? 0) > 0)
+          if (!session.manual && (row['planned_minutes'] as int? ?? 0) > 0)
             Text('Planned · ${row['planned_minutes']} min'),
         ]),
         panel(c, [
           heading('Session totals'),
-          Text(
-              '${_durationText(workoutMilliseconds(row, end) ~/ 1000)} elapsed · ${_durationText(totals.seconds)} active'),
+          Text(session.manual
+              ? 'Duration: ${_workoutDurationLabel(row)}'
+              : '${_durationText(workoutMilliseconds(row, end!) ~/ 1000)} elapsed · ${_durationText(totals.seconds)} active'),
           Text(
               '${session.finishedExercises} exercises completed · ${session.performedExercises} performed · ${session.skipped} skipped'),
-          Text(
-              '${totals.sets} completed sets · ${totals.reps} reps · ${_gymNumber(totals.volume)} kg volume'),
+          Text(session.manual && totals.sets == 0
+              ? 'Sets: Not Tracked'
+              : '${totals.sets} completed sets'
+                  '${!session.manual || totals.reps > 0 ? ' · ${totals.reps} reps' : ''}'
+                  '${!session.manual || totals.hasVolume ? ' · ${_gymNumber(totals.volume)} kg volume' : ''}'),
           if ((row['notes'] as String? ?? '').trim().isNotEmpty)
             note(row['notes'] as String),
           if (achieved.isNotEmpty) ...[
@@ -238,32 +275,35 @@ class WorkoutSummaryPage extends ConsumerWidget {
           ],
         ]),
         for (final item in session.exercises)
-          panel(c, [
-            heading(_exerciseName(_definition(item))),
-            if (item['skipped'] == 1) note('Skipped'),
-            if (session.forExercise(item['exercise']).isEmpty)
-              note('No sets recorded.'),
-            for (final set in session.forExercise(item['exercise']))
-              ListTile(
-                title: Text(
-                    'Set ${set['set_no']} · ${set['completed_at'] != null ? 'Completed' : 'Unfinished'}'),
-                subtitle: Text(_setResult(set, _definition(item))),
-                trailing: historical && set['completed_at'] != null
-                    ? IconButton(
-                        tooltip: 'Correct set',
-                        icon: const Icon(Icons.edit_outlined),
-                        onPressed: () => guard(c, () async {
-                              if (await confirm(c, 'Correct this set?',
-                                      'Saved changes update the workout and related progress statistics.') &&
-                                  c.mounted) {
-                                await _editGymSet(
-                                    c, store, sessionId, set, _definition(item),
-                                    historical: true);
-                              }
-                            }))
-                    : null,
-              ),
-          ]),
+          if (!session.manual || session.exerciseDone(item))
+            panel(c, [
+              heading(_exerciseName(_definition(item))),
+              if (item['skipped'] == 1) note('Skipped'),
+              if (session.forExercise(item['exercise']).isEmpty)
+                note('No sets recorded.'),
+              for (final set in session.forExercise(item['exercise']))
+                ListTile(
+                  title: Text(
+                      'Set ${set['set_no']} · ${isCompletedWorkoutSet(set) ? 'Completed' : 'Unfinished'}'),
+                  subtitle: Text(_setResult(set, _definition(item))),
+                  trailing: historical &&
+                          !session.manual &&
+                          isCompletedWorkoutSet(set)
+                      ? IconButton(
+                          tooltip: 'Correct set',
+                          icon: const Icon(Icons.edit_outlined),
+                          onPressed: () => guard(c, () async {
+                                if (await confirm(c, 'Correct this set?',
+                                        'Saved changes update the workout and related progress statistics.') &&
+                                    c.mounted) {
+                                  await _editGymSet(c, store, sessionId, set,
+                                      _definition(item),
+                                      historical: true);
+                                }
+                              }))
+                      : null,
+                ),
+            ]),
         if (!historical)
           FilledButton(
               onPressed: () => Navigator.popUntil(c, (route) => route.isFirst),
@@ -428,7 +468,6 @@ class _MuscleExposure {
   final exercises = <Object?>{};
   final days = <String>{};
   void add(RowData item, String day, List<RowData> completed, double share) {
-    if (completed.isEmpty) return;
     sets += completed.length * share;
     for (final set in completed) {
       volume += workoutVolumeKg(set, _definition(item)) * share;
@@ -462,10 +501,10 @@ Map<String, _MuscleExposure> _muscleExposure(List<_GymSession> sessions,
           : {primary};
       final completed = session
           .forExercise(item['exercise'])
-          .where((row) => row['completed_at'] != null)
+          .where(isCompletedWorkoutSet)
           .toList();
-      if (completed.isEmpty || (group != null && !groups.contains(group)))
-        continue;
+      if (!session.performed(item['exercise']) ||
+          (group != null && !groups.contains(group))) continue;
       final targets =
           group == null ? groups : (regions[group]?.toSet() ?? <String>{});
       final keys = targets.isEmpty && group != null ? {'Unspecified'} : targets;
@@ -494,9 +533,12 @@ Widget _exposureRows(BuildContext c, Map<String, _MuscleExposure> data,
         subtitle:
             Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
           LinearProgressIndicator(value: max > 0 ? entry.value.sets / max : 0),
-          Text(
-              '${_gymNumber(entry.value.sets)} sets · ${entry.value.exercises.length} exercises · '
-              '${entry.value.days.length} days · ${_gymNumber(entry.value.volume)} kg'),
+          Text([
+            if (entry.value.sets > 0) '${_gymNumber(entry.value.sets)} sets',
+            '${entry.value.exercises.length} exercises',
+            '${entry.value.days.length} days',
+            if (entry.value.volume > 0) '${_gymNumber(entry.value.volume)} kg',
+          ].join(' · ')),
           if (entry.value.last.isNotEmpty)
             Text('Last trained ${entry.value.last}'),
         ]),
@@ -541,11 +583,14 @@ class _GymProgressState extends ConsumerState<GymProgress> {
     final workouts = entries
         .map((entry) => entry.value.expand((day) => day.sessions).toList())
         .toList();
-    final values = workouts
-        .map((sessions) => frequency
-            ? sessions.length.toDouble()
-            : _GymTotals(sessions).seconds / 60)
-        .toList();
+    final values = workouts.map((sessions) {
+      if (frequency) return sessions.length.toDouble();
+      final totals = _GymTotals(sessions);
+      return totals.durations == 0 ? null : totals.seconds / 60;
+    }).toList();
+    if (!frequency && values.every((value) => value == null)) {
+      return note('No tracked or actual durations in this period.');
+    }
     final scheduled = entries
         .map((entry) => entry.value
             .where((d) => d.status.startsWith('training:'))
@@ -606,7 +651,7 @@ class _GymProgressState extends ConsumerState<GymProgress> {
                     ),
                     borderData: FlBorderData(show: false),
                     maxY: [
-                          ...values,
+                          ...values.whereType<double>(),
                           if (frequency) ...scheduled,
                           if (frequency) ...rest
                         ].fold<double>(1, (a, b) => a > b ? a : b) *
@@ -614,10 +659,11 @@ class _GymProgressState extends ConsumerState<GymProgress> {
                     barGroups: [
                       for (var i = 0; i < entries.length; i++)
                         BarChartGroupData(x: i, barsSpace: 2, barRods: [
-                          BarChartRodData(
-                              width: frequency ? 8 : 14,
-                              color: green,
-                              toY: values[i]),
+                          if (values[i] case final double value)
+                            BarChartRodData(
+                                width: frequency ? 8 : 14,
+                                color: green,
+                                toY: value),
                           if (frequency) ...[
                             BarChartRodData(
                                 width: 6,
@@ -692,10 +738,14 @@ class _GymProgressState extends ConsumerState<GymProgress> {
         Text('${dayKey(range.start)} to ${dayKey(range.end)}'),
         Text(
             '${totals.workouts} workouts · ${totals.days.length} training days'),
-        Text('${totals.sets} completed sets · ${totals.reps} reps'),
-        Text('${_gymNumber(totals.volume)} kg volume'),
-        Text(
-            '${_durationText(totals.seconds)} active · ${_durationText(totals.workouts == 0 ? 0 : totals.seconds ~/ totals.workouts)} average'),
+        if (totals.sets > 0)
+          Text('${totals.sets} completed sets'
+              '${totals.reps > 0 ? ' · ${totals.reps} reps' : ''}'),
+        if (totals.hasVolume || sessions.isEmpty)
+          Text('${_gymNumber(totals.volume)} kg volume'),
+        Text(totals.durations == 0
+            ? 'Duration: Not Tracked'
+            : '${_durationText(totals.seconds)} active · ${_durationText(totals.seconds ~/ totals.durations)} average'),
         Text(observed.isEmpty
             ? 'Consistency · No recorded scheduled training days'
             : 'Consistency · $attended/${observed.length} recorded scheduled days (${(100 * attended / observed.length).round()}%)'),
@@ -824,10 +874,8 @@ Map<String, double> _exerciseRecords(
     var cardioSeconds = 0;
     var pacedDistance = 0.0;
     var pacedSeconds = 0;
-    for (final set in session
-        .forExercise(id)
-        .where((row) => row['completed_at'] != null)) {
-      final count = set['reps'] as int;
+    for (final set in session.forExercise(id).where(isCompletedWorkoutSet)) {
+      final count = set['reps'] as int?;
       final load = workoutLoadKg(set, exercise);
       final seconds = set['elapsed_seconds'] as int? ?? 0;
       final metres =
@@ -835,19 +883,23 @@ Map<String, double> _exerciseRecords(
       switch (type) {
         case 'weight':
           if (exercise['unit'] == 'bodyweight') break;
-          if (load > 0) {
+          if (load != null && load > 0) {
             record('Highest weight (kg)', load);
-            record(
-                'Best reps at ${load.toStringAsFixed(4).replaceFirst(RegExp(r'\.?0+$'), '')} kg',
-                count);
-            record('Highest set volume (kg)', workoutVolumeKg(set, exercise));
+            if (count != null) {
+              record(
+                  'Best reps at ${load.toStringAsFixed(4).replaceFirst(RegExp(r'\.?0+$'), '')} kg',
+                  count);
+              record('Highest set volume (kg)', workoutVolumeKg(set, exercise));
+            }
           }
           volume += workoutVolumeKg(set, exercise);
         case 'reps':
-          record('Best repetitions', count);
-          reps += count;
+          if (count != null) {
+            record('Best repetitions', count);
+            reps += count;
+          }
         case 'assisted':
-          if (load >= 0)
+          if (load != null && count != null)
             record('Lowest assistance at $count reps (kg)', load, lower: true);
         case 'duration':
           if (seconds > 0) record('Longest set (sec)', seconds);
@@ -898,8 +950,7 @@ class _ExerciseProgressState extends ConsumerState<ExerciseProgress> {
     final sessions = _GymData(store)
         .history
         .where((session) =>
-            _withinGymRange(session.row['day'], range) &&
-            session.forExercise(id).any((set) => set['completed_at'] != null))
+            _withinGymRange(session.row['day'], range) && session.performed(id))
         .toList()
         .reversed
         .toList();
@@ -912,17 +963,21 @@ class _ExerciseProgressState extends ConsumerState<ExerciseProgress> {
       final snapshot = _definition(
           session.exercises.firstWhere((item) => item['exercise'] == id));
       final type = workoutTracking(snapshot);
-      final sets = session
-          .forExercise(id)
-          .where((row) => row['completed_at'] != null)
-          .toList();
-      final reps = sets.fold<int>(0, (n, set) => n + (set['reps'] as int));
+      final sets =
+          session.forExercise(id).where(isCompletedWorkoutSet).toList();
+      final repCounts =
+          sets.map((set) => set['reps']).whereType<int>().toList();
+      final reps = repCounts.fold<int>(0, (n, count) => n + count);
+      final hasDuration = sets.any((set) => set['elapsed_seconds'] != null);
       final seconds = sets.fold<int>(
           0, (n, set) => n + (set['elapsed_seconds'] as int? ?? 0));
       double distance(RowData set) =>
           (workoutMetadata(set['details'])['metres'] as num?)?.toDouble() ?? 0;
       final metres = sets.fold<double>(0, (n, set) => n + distance(set));
-      final loads = sets.map((set) => workoutLoadKg(set, snapshot)).toList()
+      final loads = sets
+          .map((set) => workoutLoadKg(set, snapshot))
+          .whereType<double>()
+          .toList()
         ..sort();
       final volume =
           sets.fold<double>(0, (n, set) => n + workoutVolumeKg(set, snapshot));
@@ -947,25 +1002,26 @@ class _ExerciseProgressState extends ConsumerState<ExerciseProgress> {
       totalSets += sets.length;
       totalVolume += volume;
       if (type == 'weight' && snapshot['unit'] != 'bodyweight') {
-        add('Highest weight (kg)', loads.last);
-        add('Training volume (kg)', volume, sum: true);
+        if (loads.isNotEmpty) add('Highest weight (kg)', loads.last);
+        if (sets.any((set) => set['load'] != null && set['reps'] != null)) {
+          add('Training volume (kg)', volume, sum: true);
+        }
       }
       if (type == 'assisted') {
         for (final set in sets) {
-          add('Assistance at ${set['reps']} reps (kg)',
-              workoutLoadKg(set, snapshot),
-              lower: true);
+          final load = workoutLoadKg(set, snapshot);
+          if (load != null && set['reps'] != null) {
+            add('Assistance at ${set['reps']} reps (kg)', load, lower: true);
+          }
         }
       }
-      if (_usesReps(type)) {
+      if (_usesReps(type) && repCounts.isNotEmpty) {
         totalReps += reps;
-        final max = sets
-            .map((set) => set['reps'] as int)
-            .reduce((a, b) => a > b ? a : b);
+        final max = repCounts.reduce((a, b) => a > b ? a : b);
         if (max > bestReps) bestReps = max;
         add('Repetitions', reps.toDouble(), sum: true);
       }
-      if (type == 'duration' || type == 'distance')
+      if (hasDuration && (type == 'duration' || type == 'distance'))
         add('Duration (min)', seconds / 60, sum: true);
       if (type == 'distance' && metres > 0)
         add('Distance (km)', metres / 1000, sum: true);
@@ -1025,12 +1081,14 @@ class _ExerciseProgressState extends ConsumerState<ExerciseProgress> {
             heading('Recorded progress'),
             if (sessions.isEmpty)
               note(
-                  'No completed sets for this exercise in the selected period.'),
+                  'No completed workouts for this exercise in the selected period.'),
             if (sessions.isNotEmpty) ...[
               Text(
-                  'First ${sessions.first.row['day']} · Latest ${sessions.last.row['day']}'),
-              Text(
-                  '$totalSets completed sets${totalVolume > 0 ? ' · ${_gymNumber(totalVolume)} kg volume' : ''}'),
+                  '${sessions.length} ${sessions.length == 1 ? 'session' : 'sessions'}'),
+              Text('Last trained ${sessions.last.row['day']}'),
+              if (totalSets > 0)
+                Text(
+                    '$totalSets completed sets${totalVolume > 0 ? ' · ${_gymNumber(totalVolume)} kg volume' : ''}'),
               if (totalReps > 0)
                 Text('$totalReps total reps · $bestReps best set'),
             ],
@@ -1075,7 +1133,7 @@ class _ExerciseProgressState extends ConsumerState<ExerciseProgress> {
                   'Previous session · ${sessions[sessions.length - 2].row['day']}'),
               for (final set in sessions[sessions.length - 2]
                   .forExercise(id)
-                  .where((row) => row['completed_at'] != null))
+                  .where(isCompletedWorkoutSet))
                 Text(_setResult(
                     set,
                     _definition(sessions[sessions.length - 2]
