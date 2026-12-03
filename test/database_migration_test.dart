@@ -516,6 +516,7 @@ void main() {
           'description': '',
           'muscle_groups': '',
           'estimated_minutes': 0,
+          'training_location': 'gym',
         },
         {
           'id': 2,
@@ -526,6 +527,7 @@ void main() {
           'description': 'Preserve backup row',
           'muscle_groups': 'Back',
           'estimated_minutes': 45,
+          'training_location': 'gym',
         },
         {
           'id': 3,
@@ -536,6 +538,7 @@ void main() {
           'description': '',
           'muscle_groups': '',
           'estimated_minutes': 0,
+          'training_location': 'gym',
         },
       ]);
       expect((await db.query('workout_schedule')).single['template'], 1);
@@ -628,7 +631,13 @@ void main() {
       expect(routine['created'], 123);
       expect(routine['weekday'], isNull);
       expect(await db.query('workout_schedule'), [
-        {'weekday': 3, 'template': 42, 'rest': 0}
+        {
+          'weekday': 3,
+          'template': 42,
+          'rest': 0,
+          'home_template': null,
+          'home_rest': 0
+        }
       ]);
       expect(
           (await db.query('template_exercises')).single['target_load'], 1200);
@@ -664,7 +673,13 @@ void main() {
       await Store.migrate(db, 7, schemaVersion);
 
       expect(await db.query('workout_schedule'), [
-        {'weekday': 1, 'template': 12, 'rest': 0}
+        {
+          'weekday': 1,
+          'template': 12,
+          'rest': 0,
+          'home_template': null,
+          'home_rest': 0
+        }
       ]);
       expect(await db.query('workout_templates'), hasLength(1));
     } finally {

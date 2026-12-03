@@ -597,10 +597,8 @@ class LifeHub extends ConsumerWidget {
     final measurements = [...s.rows('measurements')]
       ..sort((a, b) => (b['day'] as String).compareTo(a['day'] as String));
     final latest = measurements.firstOrNull;
-    final workout = s
-        .rows('workout_templates')
-        .where((r) => r['weekday'] == now.weekday)
-        .firstOrNull;
+    final workout = s.scheduledRoutine(now.weekday, 'gym') ??
+        s.scheduledRoutine(now.weekday, 'home');
     final activeWorkout =
         s.rows('workout_sessions').where(isActiveWorkout).firstOrNull;
     final goals = s.rows('goals');
@@ -739,7 +737,7 @@ class LifeHub extends ConsumerWidget {
           }),
           const SizedBox(height: 6),
           FilledButton.icon(
-              onPressed: () => startWorkout(c, s, workout),
+              onPressed: () => startWorkout(c, s),
               icon: const Icon(Icons.arrow_forward),
               label: const Text('Continue workout')),
         ] else ...[

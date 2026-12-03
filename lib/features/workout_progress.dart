@@ -49,6 +49,13 @@ Widget _gymPeriod(
         String selected, List<String> values, ValueChanged<String> changed) =>
     _exerciseDropdown('Period', selected, _sameLabels(values), changed);
 
+bool _atWorkoutLocation(RowData row, String location) =>
+    location.isEmpty || actualWorkoutLocation(row) == location;
+
+Widget _workoutLocationFilter(String value, ValueChanged<String> changed) =>
+    _exerciseDropdown('Training location', value,
+        {'': 'All locations', ...trainingLocations}, changed);
+
 Widget _historyTile(BuildContext c, _GymSession session) {
   final totals = _GymTotals([session]);
   final row = session.row;
@@ -58,6 +65,7 @@ Widget _historyTile(BuildContext c, _GymSession session) {
     subtitle: Text([
       '${row['day']} · ${_workoutDurationLabel(row)}',
       _workoutMethod(row),
+      _workoutLocationLabel(row),
       if (session.manual) ...[
         session.exercises
             .where(session.exerciseDone)
@@ -84,7 +92,7 @@ class GymHistory extends ConsumerStatefulWidget {
 }
 
 class _GymHistoryState extends ConsumerState<GymHistory> {
-  String period = 'All', query = '', routine = '';
+  String period = 'All', query = '', routine = '', location = '';
   DateTimeRange? custom;
 
   @override
@@ -101,6 +109,7 @@ class _GymHistoryState extends ConsumerState<GymHistory> {
     final range = _gymRange(period, custom, DateTime.now());
     final filtered = all.where((session) {
       if (!_withinGymRange(session.row['day'], range)) return false;
+      if (!_atWorkoutLocation(session.row, location)) return false;
       if (routine.isNotEmpty &&
           routineLabels.containsKey(routine) &&
           routineKey(session) != routine) return false;
@@ -141,6 +150,8 @@ class _GymHistoryState extends ConsumerState<GymHistory> {
             }
             setState(() => period = value);
           }),
+          _workoutLocationFilter(
+              location, (value) => setState(() => location = value)),
           if (routineLabels.length > 1)
             _exerciseDropdown(
                 'Workout routine',
@@ -239,6 +250,7 @@ class WorkoutSummaryPage extends ConsumerWidget {
           heading(!historical ? 'Workout completed' : row['name'] as String),
           if (!historical) Text(row['name'] as String),
           Text(_workoutMethod(row)),
+          Text(_workoutLocationLabel(row)),
           if (session.manual) ...[
             Text(row['day'] as String),
             if ((row['location'] as String? ?? '').isNotEmpty)
@@ -278,7 +290,10 @@ class WorkoutSummaryPage extends ConsumerWidget {
           if (!session.manual || session.exerciseDone(item))
             panel(c, [
               heading(_exerciseName(_definition(item))),
-              if (item['skipped'] == 1) note('Skipped'),
+              if (item['skipped'] == 1)
+                note(item['replaced_by'] != null
+                    ? 'Replaced during workout'
+                    : 'Skipped'),
               if (session.forExercise(item['exercise']).isEmpty)
                 note('No sets recorded.'),
               for (final set in session.forExercise(item['exercise']))
@@ -314,14 +329,16 @@ class WorkoutSummaryPage extends ConsumerWidget {
 }
 
 class _TrainingDay {
-  _TrainingDay(this.date, this.sessions, this.status);
+  const _TrainingDay(
+      this.date, this.sessions, this.scheduled, this.rest, this.met);
   final DateTime date;
   final List<_GymSession> sessions;
-  final String status;
+  final bool scheduled, rest, met;
 }
 
 List<_TrainingDay> _trainingDays(
-    Store store, DateTimeRange range, DateTime now, List<_GymSession> history) {
+    Store store, DateTimeRange range, DateTime now, List<_GymSession> history,
+    {String location = ''}) {
   final byDate = <Object?, List<_GymSession>>{};
   for (final session in history) {
     byDate.putIfAbsent(session.row['day'], () => []).add(session);
@@ -333,16 +350,45 @@ List<_TrainingDay> _trainingDays(
   final schedule = {
     for (final row in store.rows('workout_schedule')) row['weekday']: row
   };
+  String status(DateTime day, String place) {
+    if (day.isBefore(DateUtils.dateOnly(now))) {
+      return settings['${place}_schedule_${dayKey(day)}'] ?? '';
+    }
+    final row = schedule[day.weekday];
+    if (row?[place == 'home' ? 'home_rest' : 'rest'] == 1) return 'rest';
+    final template = row?[place == 'home' ? 'home_template' : 'template'];
+    return template == null ? '' : 'training:$template';
+  }
+
   return [
     for (var day = range.start; !day.isAfter(range.end); day = shift(day, 1))
-      _TrainingDay(day, byDate[dayKey(day)] ?? [], () {
-        if (day.isBefore(DateUtils.dateOnly(now))) {
-          return settings['gym_schedule_${dayKey(day)}'] ?? '';
-        }
-        final row = schedule[day.weekday];
-        if (row?['rest'] == 1) return 'rest';
-        return row?['template'] == null ? '' : 'training:${row?['template']}';
-      }()),
+      (() {
+        final sessions = byDate[dayKey(day)] ?? const <_GymSession>[];
+        final statuses = {
+          for (final place in trainingLocations.keys)
+            if (location.isEmpty || location == place)
+              place: status(day, place),
+        };
+        final assignments = {
+          for (final entry in statuses.entries)
+            if (entry.value.startsWith('training:'))
+              entry.key: int.tryParse(entry.value.substring(9)),
+        };
+        final met = assignments.isNotEmpty &&
+            assignments.entries.every((entry) =>
+                entry.value != null &&
+                sessions.any((session) => workoutFulfillsAssignment(
+                    session.row, entry.key, entry.value!)));
+        return _TrainingDay(
+          day,
+          sessions
+              .where((session) => _atWorkoutLocation(session.row, location))
+              .toList(),
+          assignments.isNotEmpty,
+          assignments.isEmpty && statuses.containsValue('rest'),
+          met,
+        );
+      })(),
   ];
 }
 
@@ -359,7 +405,8 @@ Future<void> _showGymSessions(
                     itemBuilder: (c, i) => _historyTile(c, sessions[i]))));
 
 class _Calendar extends ConsumerStatefulWidget {
-  const _Calendar();
+  const _Calendar(this.location);
+  final String location;
   @override
   ConsumerState<_Calendar> createState() => _CalendarState();
 }
@@ -373,7 +420,8 @@ class _CalendarState extends ConsumerState<_Calendar> {
     final start = DateTime(month.year, month.month);
     final last = DateTime(month.year, month.month + 1, 0);
     final days = _trainingDays(store, DateTimeRange(start: start, end: last),
-        now, _GymData(store).history.toList());
+        now, _GymData(store).history.toList(),
+        location: widget.location);
     return Scaffold(
         appBar: AppBar(title: const Text('Workout calendar')),
         body: feed([
@@ -401,19 +449,16 @@ class _CalendarState extends ConsumerState<_Calendar> {
                 for (var i = 1; i < start.weekday; i++) const SizedBox.shrink(),
                 for (final day in days)
                   Builder(builder: (c) {
-                    final training = day.status.startsWith('training:');
-                    final completed = day.sessions.isNotEmpty;
-                    final expected = day.status.split(':').last;
-                    final met = day.sessions
-                        .any((s) => s.row['template']?.toString() == expected);
+                    final training = day.scheduled;
+                    final completed = day.sessions.isNotEmpty || day.met;
                     final missed = training &&
-                        !met &&
+                        !day.met &&
                         day.date.isBefore(DateUtils.dateOnly(now));
                     final status = missed
                         ? 'Missed scheduled workout'
                         : training
                             ? 'Scheduled workout'
-                            : day.status == 'rest'
+                            : day.rest
                                 ? 'Rest day'
                                 : 'No recorded schedule';
                     return InkWell(
@@ -443,7 +488,7 @@ class _CalendarState extends ConsumerState<_Calendar> {
                                           ? Icons.event_busy
                                           : training
                                               ? Icons.event
-                                              : day.status == 'rest'
+                                              : day.rest
                                                   ? Icons.bedtime_outlined
                                                   : Icons.remove,
                                   color: missed
@@ -556,7 +601,7 @@ class GymProgress extends ConsumerStatefulWidget {
 }
 
 class _GymProgressState extends ConsumerState<GymProgress> {
-  String period = 'This Week';
+  String period = 'This Week', location = '';
   String durationGrouping = 'Daily';
   bool secondary = false;
   DateTimeRange? custom;
@@ -592,14 +637,10 @@ class _GymProgressState extends ConsumerState<GymProgress> {
       return note('No tracked or actual durations in this period.');
     }
     final scheduled = entries
-        .map((entry) => entry.value
-            .where((d) => d.status.startsWith('training:'))
-            .length
-            .toDouble())
+        .map((entry) => entry.value.where((d) => d.scheduled).length.toDouble())
         .toList();
     final rest = entries
-        .map((entry) =>
-            entry.value.where((d) => d.status == 'rest').length.toDouble())
+        .map((entry) => entry.value.where((d) => d.rest).length.toDouble())
         .toList();
     return LayoutBuilder(
         builder: (c, constraints) => SingleChildScrollView(
@@ -687,22 +728,19 @@ class _GymProgressState extends ConsumerState<GymProgress> {
     final now = DateTime.now();
     final range =
         _gymRange(period, custom, now) ?? DateTimeRange(start: now, end: now);
-    final sessions =
-        history.where((row) => _withinGymRange(row.row['day'], range)).toList();
+    final sessions = history
+        .where((session) =>
+            _withinGymRange(session.row['day'], range) &&
+            _atWorkoutLocation(session.row, location))
+        .toList();
     final totals = _GymTotals(sessions);
-    final days = _trainingDays(store, range, now, sessions);
+    final days = _trainingDays(store, range, now, history, location: location);
     final observed = days
         .where((day) =>
-            !day.date.isAfter(DateUtils.dateOnly(now)) &&
-            day.status.startsWith('training:') &&
-            (day.date.isBefore(DateUtils.dateOnly(now)) ||
-                day.sessions.any((session) =>
-                    'training:${session.row['template']}' == day.status)))
+            day.scheduled &&
+            (day.date.isBefore(DateUtils.dateOnly(now)) || day.met))
         .toList();
-    final attended = observed
-        .where((day) => day.sessions.any(
-            (session) => 'training:${session.row['template']}' == day.status))
-        .length;
+    final attended = observed.where((day) => day.met).length;
     final grouping = days.length > 190
         ? 'Monthly'
         : days.length > 31
@@ -729,15 +767,26 @@ class _GymProgressState extends ConsumerState<GymProgress> {
                   : 'Daily';
         });
       }),
+      _workoutLocationFilter(
+          location, (value) => setState(() => location = value)),
       panel(c, [
         heading('Overview',
             action: IconButton(
                 tooltip: 'Workout calendar',
                 icon: const Icon(Icons.calendar_month),
-                onPressed: () => open<void>(c, const _Calendar()))),
+                onPressed: () => open<void>(c, _Calendar(location)))),
         Text('${dayKey(range.start)} to ${dayKey(range.end)}'),
         Text(
             '${totals.workouts} workouts · ${totals.days.length} training days'),
+        for (final place in trainingLocations.keys)
+          if (location.isEmpty || location == place)
+            Builder(builder: (_) {
+              final byLocation = _GymTotals(sessions.where(
+                  (session) => actualWorkoutLocation(session.row) == place));
+              return Text(
+                  '${trainingLocations[place]}: ${byLocation.workouts} workouts'
+                  '${byLocation.durations == 0 ? '' : ' · ${_durationText(byLocation.seconds)} active'}');
+            }),
         if (totals.sets > 0)
           Text('${totals.sets} completed sets'
               '${totals.reps > 0 ? ' · ${totals.reps} reps' : ''}'),
@@ -753,7 +802,8 @@ class _GymProgressState extends ConsumerState<GymProgress> {
       ]),
       heading('Exercise progress'),
       OutlinedButton.icon(
-          onPressed: () => open<void>(c, _ExerciseProgressList(range)),
+          onPressed: () =>
+              open<void>(c, _ExerciseProgressList(range, location)),
           icon: const Icon(Icons.search),
           label: const Text('Find an exercise')),
       panel(c, [
@@ -806,8 +856,9 @@ class _GymProgressState extends ConsumerState<GymProgress> {
 }
 
 class _ExerciseProgressList extends ConsumerStatefulWidget {
-  const _ExerciseProgressList(this.range);
+  const _ExerciseProgressList(this.range, this.location);
   final DateTimeRange range;
+  final String location;
   @override
   ConsumerState<_ExerciseProgressList> createState() =>
       _ExerciseProgressListState();
@@ -846,7 +897,8 @@ class _ExerciseProgressListState extends ConsumerState<_ExerciseProgressList> {
                         onTap: () => open<void>(
                             c,
                             ExerciseProgress(rows[i]['id'],
-                                initial: widget.range)),
+                                initial: widget.range,
+                                initialLocation: widget.location)),
                       ),
                     )),
         ]));
@@ -925,15 +977,18 @@ Map<String, double> _exerciseRecords(
 }
 
 class ExerciseProgress extends ConsumerStatefulWidget {
-  const ExerciseProgress(this.exerciseId, {this.initial, super.key});
+  const ExerciseProgress(this.exerciseId,
+      {this.initial, this.initialLocation = '', super.key});
   final int exerciseId;
   final DateTimeRange? initial;
+  final String initialLocation;
   @override
   ConsumerState<ExerciseProgress> createState() => _ExerciseProgressState();
 }
 
 class _ExerciseProgressState extends ConsumerState<ExerciseProgress> {
   late String period = widget.initial == null ? 'All' : 'Custom Date Range';
+  late String location = widget.initialLocation;
   late DateTimeRange? custom = widget.initial;
   String? metric;
   @override
@@ -950,7 +1005,9 @@ class _ExerciseProgressState extends ConsumerState<ExerciseProgress> {
     final sessions = _GymData(store)
         .history
         .where((session) =>
-            _withinGymRange(session.row['day'], range) && session.performed(id))
+            _withinGymRange(session.row['day'], range) &&
+            _atWorkoutLocation(session.row, location) &&
+            session.performed(id))
         .toList()
         .reversed
         .toList();
@@ -1070,6 +1127,8 @@ class _ExerciseProgressState extends ConsumerState<ExerciseProgress> {
             }
             setState(() => period = value);
           }),
+          _workoutLocationFilter(
+              location, (value) => setState(() => location = value)),
           if ((exercise['image_asset'] as String? ?? '').isNotEmpty)
             GestureDetector(
                 onTap: () => open<void>(

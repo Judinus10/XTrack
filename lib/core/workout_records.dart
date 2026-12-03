@@ -25,6 +25,8 @@ RowData workoutSnapshot(RowData exercise, [RowData? plan]) => {
         'equipment',
         'image_asset',
         'unit',
+        'training_location',
+        'movement_pattern',
       ])
         field: exercise[field],
       'tracking_type': workoutTracking(exercise),
@@ -53,25 +55,19 @@ Future<void> _observeWorkoutDay(Transaction tx) async {
   final day = await tx
       .query('workout_schedule', where: 'weekday=?', whereArgs: [now.weekday]);
   final assignment = day.firstOrNull;
-  if (assignment == null) return;
-  final template = assignment['template'];
-  final status = assignment['rest'] == 1
-      ? 'rest'
-      : template == null
-          ? null
-          : 'training';
-  if (status == null) {
-    await tx.delete('settings',
-        where: 'key=?', whereArgs: ['gym_schedule_${dayKey(now)}']);
-    return;
+  for (final location in trainingLocations.keys) {
+    final home = location == 'home';
+    final template = assignment?[home ? 'home_template' : 'template'];
+    final rest = assignment?[home ? 'home_rest' : 'rest'] == 1;
+    final key = '${location}_schedule_${dayKey(now)}';
+    if (!rest && template == null) {
+      await tx.delete('settings', where: 'key=?', whereArgs: [key]);
+    } else {
+      await tx.insert('settings',
+          {'key': key, 'value': rest ? 'rest' : 'training:$template'},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+    }
   }
-  await tx.insert(
-      'settings',
-      {
-        'key': 'gym_schedule_${dayKey(now)}',
-        'value': status == 'rest' ? status : 'training:$template',
-      },
-      conflictAlgorithm: ConflictAlgorithm.replace);
 }
 
 int workoutMilliseconds(RowData session, int now, {bool active = false}) {
@@ -146,7 +142,11 @@ class WorkoutRecords {
   WorkoutRecords(this.store);
   final Store store;
 
-  Future<int> start(int templateId, {int? timestamp}) async {
+  Future<int> start(int? templateId,
+      {int? timestamp,
+      String? location,
+      bool replaceScheduledGym = false,
+      List<RowData>? temporaryPlan}) async {
     late int id;
     await store.write((t) async {
       final active = await t.query('workout_sessions',
@@ -157,25 +157,40 @@ class WorkoutRecords {
         id = active.first['id'] as int;
         return;
       }
-      final routine = (await t.query('workout_templates',
-              where: 'id=?', whereArgs: [templateId]))
-          .firstOrNull;
-      final plan = await t.query('template_exercises',
-          where: 'template=?', whereArgs: [templateId], orderBy: 'position,id');
-      if (routine == null || plan.isEmpty) {
+      final routine = templateId == null
+          ? null
+          : (await t.query('workout_templates',
+                  where: 'id=?', whereArgs: [templateId]))
+              .firstOrNull;
+      final plan = temporaryPlan ??
+          await t.query('template_exercises',
+              where: 'template=?',
+              whereArgs: [templateId],
+              orderBy: 'position,id');
+      if ((temporaryPlan == null && routine == null) || plan.isEmpty) {
         throw StateError('Add exercises to the routine before starting.');
+      }
+      if (location != null &&
+          (!trainingLocations.containsKey(location) ||
+              (routine != null &&
+                  !locationIncludes(routineLocation(routine), location)))) {
+        throw StateError(
+            'This routine is unavailable at the selected location.');
       }
       final started = timestamp ?? DateTime.now().millisecondsSinceEpoch;
       final date = DateTime.fromMillisecondsSinceEpoch(started);
       id = await t.insert('workout_sessions', {
         'template': templateId,
-        'name': routine['name'],
+        'name': routine?['name'] ?? 'Temporary home workout',
         'weekday': date.weekday,
         'day': dayKey(date),
-        'banner_asset': routine['banner_asset'],
-        'description': routine['description'],
-        'planned_minutes': routine['estimated_minutes'],
+        'banner_asset': routine?['banner_asset'] ?? '',
+        'description': routine?['description'] ?? '',
+        'planned_minutes': routine?['estimated_minutes'],
         'started': started,
+        'training_location': location,
+        'replaces_gym_template':
+            await _gymRoutineReplaced(t, date, location, replaceScheduledGym),
         'active_exercise': plan.first['exercise'],
       });
       for (final item in plan) {
@@ -202,6 +217,94 @@ class WorkoutRecords {
     });
     return id;
   }
+
+  Future<void> replaceExercise(int sessionId, int original, int replacement,
+          {bool permanent = false, int? timestamp}) =>
+      _active(sessionId, (t, session, now) async {
+        final item = (await t.query('workout_session_exercises',
+                where: 'session=? AND exercise=? AND replaced_by IS NULL',
+                whereArgs: [sessionId, original]))
+            .firstOrNull;
+        final exercise = (await t.query('exercise_catalog',
+                where: 'id=? AND archived=0', whereArgs: [replacement]))
+            .firstOrNull;
+        final existing = await t.query('workout_session_exercises',
+            columns: ['id'],
+            where: 'session=? AND exercise=?',
+            whereArgs: [sessionId, replacement]);
+        if (item == null || exercise == null || existing.isNotEmpty) {
+          throw StateError(
+              'Choose an exercise that is available and not already in this workout.');
+        }
+        final snapshot = workoutMetadata(item['snapshot']);
+        final oldSets = await t.query('workout_sets',
+            where: 'session=? AND exercise=?',
+            whereArgs: [sessionId, original]);
+        final remaining =
+            oldSets.where((set) => !isCompletedWorkoutSet(set)).length;
+        final position = item['position'] as int;
+        final reps = workoutTracking(exercise) == workoutTracking(snapshot)
+            ? snapshot['target_reps'] as int? ?? 10
+            : 10;
+        final rest = snapshot['rest_seconds'] as int? ?? 90;
+        if (permanent) {
+          final template = session['template'];
+          final conflict = await t.query('template_exercises',
+              columns: ['id'],
+              where: 'template=? AND exercise=?',
+              whereArgs: [template, replacement]);
+          if (conflict.isNotEmpty ||
+              await t.update(
+                      'template_exercises',
+                      {
+                        'exercise': replacement,
+                        'target_load': 0,
+                        'target_reps': reps
+                      },
+                      where: 'template=? AND exercise=?',
+                      whereArgs: [template, original]) !=
+                  1) {
+            throw StateError(
+                'The saved routine changed. Replace for this workout only or edit the routine.');
+          }
+        }
+        await _stopSets(t, sessionId, now);
+        await _settleRest(t, session, now);
+        await t.delete('workout_sets',
+            where:
+                'session=? AND exercise=? AND completed_at IS NULL AND elapsed_seconds=0',
+            whereArgs: [sessionId, original]);
+        await t.update('workout_session_exercises',
+            {'skipped': 1, 'replaced_by': replacement},
+            where: 'id=?', whereArgs: [item['id']]);
+        await t.rawUpdate(
+            'UPDATE workout_session_exercises SET position=position+1 WHERE session=? AND position>?',
+            [sessionId, position]);
+        final plannedSets = remaining > 0 ? remaining : 1;
+        await t.insert('workout_session_exercises', {
+          'session': sessionId,
+          'exercise': replacement,
+          'position': position + 1,
+          'snapshot': jsonEncode(workoutSnapshot(exercise, {
+            'target_sets': plannedSets,
+            'target_reps': reps,
+            'target_load': 0,
+            'rest_seconds': rest,
+          })),
+        });
+        for (var number = 1; number <= plannedSets; number++) {
+          await t.insert('workout_sets', {
+            'session': sessionId,
+            'exercise': replacement,
+            'set_no': number,
+            'reps': reps,
+            'load': 0,
+          });
+        }
+        await t.update('workout_sessions',
+            {'active_exercise': replacement, 'paused_set': null},
+            where: 'id=?', whereArgs: [sessionId]);
+      }, timestamp: timestamp);
 
   Future<void> _active(
           int id, Future<void> Function(Transaction, RowData, int) action,

@@ -105,9 +105,18 @@ Map<String, String> _sameLabels(Iterable<String> values) =>
     {for (final value in values) value: value};
 
 class ExerciseLibrary extends ConsumerStatefulWidget {
-  const ExerciseLibrary({this.header, this.excluded, super.key});
+  const ExerciseLibrary(
+      {this.header,
+      this.excluded,
+      this.location = '',
+      this.alternativeFor,
+      this.single = false,
+      super.key});
   final Widget? header;
   final Set<int>? excluded;
+  final String location;
+  final RowData? alternativeFor;
+  final bool single;
 
   @override
   ConsumerState<ExerciseLibrary> createState() => _ExerciseLibraryState();
@@ -127,6 +136,8 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
   int section = 0;
   bool favourites = false;
   bool builtInOnly = false;
+  late String location = widget.location;
+  bool availableOnly = true;
 
   Future<void> _filters(List<String> equipmentChoices) async {
     FocusManager.instance.primaryFocus?.unfocus();
@@ -215,8 +226,26 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
     final equipmentChoices = all.map(_exerciseEquipmentName).toSet().toList()
       ..sort();
     final terms = exerciseNameKey(query).split(' ');
+    final available = store.homeEquipment;
+    final suggestions = widget.alternativeFor == null
+        ? <RowData>[]
+        : store.recommendedExercises(widget.alternativeFor!,
+            location: location == 'home' ||
+                    (location.isEmpty && widget.location == 'home')
+                ? 'home'
+                : 'gym',
+            excluded: widget.excluded ?? const {},
+            requireEquipment: availableOnly);
+    final rank = {
+      for (final (index, row) in suggestions.indexed) row['id']: index
+    };
     final visible = <(RowData, String, List<String>, String)>[];
     for (final row in all) {
+      if (location.isNotEmpty &&
+          !locationIncludes(exerciseLocation(row), location)) continue;
+      if (location == 'home' &&
+          availableOnly &&
+          missingHomeEquipment(row, available).isNotEmpty) continue;
       final builtin = row['built_in'] == 1;
       if ((section == 1 && builtin) ||
           (section != 1 && builtInOnly && !builtin)) continue;
@@ -246,6 +275,15 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
       ].join(' ');
       if (!terms.every(exerciseNameKey(searchable).contains)) continue;
       visible.add((row, primary, matchedRegions.toSet().toList(), kit));
+    }
+    if (rank.isNotEmpty) {
+      visible.sort((a, b) {
+        final order = (rank[a.$1['id']] ?? rank.length)
+            .compareTo(rank[b.$1['id']] ?? rank.length);
+        return order != 0
+            ? order
+            : (a.$1['name'] as String).compareTo(b.$1['name'] as String);
+      });
     }
 
     final list = CustomScrollView(
@@ -282,6 +320,24 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
                 ),
                 onChanged: (value) => setState(() => query = value),
               ),
+              if (widget.alternativeFor != null)
+                note(
+                    'Suggestions share training characteristics. Loads and performance records are exercise-specific.'),
+              _exerciseDropdown(
+                  'Exercise location',
+                  location,
+                  {
+                    '': 'All locations',
+                    ...routineLocations,
+                  },
+                  (value) => setState(() => location = value)),
+              if (location == 'home')
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Use my available home equipment'),
+                  value: availableOnly,
+                  onChanged: (value) => setState(() => availableOnly = value),
+                ),
               Wrap(spacing: 8, children: [
                 OutlinedButton.icon(
                   onPressed: () => _filters(equipmentChoices),
@@ -301,6 +357,7 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
                     if (id != null && mounted && selecting) {
                       search.clear();
                       setState(() {
+                        if (widget.single) selected.clear();
                         selected.add(id);
                         query = group = region = equipment = tracking = '';
                         favourites = false;
@@ -327,9 +384,20 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
           itemBuilder: (c, index) {
             final (row, primary, targets, kit) = visible[index];
             final id = row['id'] as int;
-            final subtitle = Text([primary, ...targets, kit].join(' · '));
+            final missing = missingHomeEquipment(row, available);
+            final subtitle = Text([
+              if (rank.containsKey(id)) 'Suggested alternative',
+              primary,
+              ...targets,
+              kit,
+              routineLocations[exerciseLocation(row)]!,
+              if ((location == 'home' || widget.location == 'home') &&
+                  missing.isNotEmpty)
+                'Additional equipment: ${missing.join(', ')}',
+            ].join(' · '));
             void toggle(bool checked) => setState(() {
                   if (checked) {
+                    if (widget.single) selected.clear();
                     selected.add(id);
                   } else {
                     selected.remove(id);
@@ -372,6 +440,8 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
                         await open<int>(c, ExerciseEditor(exercise: row));
                       case 'progress':
                         await open<void>(c, ExerciseProgress(id));
+                      case 'alternatives':
+                        await open<void>(c, _ExerciseAlternativesPage(row));
                       case 'gallery':
                       case 'camera':
                         await _saveImageForRecord(c, store,
@@ -398,6 +468,9 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
                     const PopupMenuItem(
                         value: 'progress', child: Text('View progress')),
                     const PopupMenuItem(
+                        value: 'alternatives',
+                        child: Text('Exercise alternatives')),
+                    const PopupMenuItem(
                         value: 'gallery', child: Text('Choose image')),
                     const PopupMenuItem(
                         value: 'camera', child: Text('Take photo')),
@@ -416,7 +489,8 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
     );
     if (!selecting) return list;
     return Scaffold(
-      appBar: AppBar(title: const Text('Add exercises')),
+      appBar: AppBar(
+          title: Text(widget.single ? 'Replace exercise' : 'Add exercises')),
       body: Column(children: [
         Expanded(child: list),
         SafeArea(
@@ -431,7 +505,8 @@ class _ExerciseLibraryState extends ConsumerState<ExerciseLibrary> {
                     onPressed: selected.isEmpty
                         ? null
                         : () => Navigator.pop(c, selected),
-                    child: const Text('Add Selected'),
+                    child:
+                        Text(widget.single ? 'Use exercise' : 'Add Selected'),
                   ),
                 ]),
           ),
@@ -453,6 +528,7 @@ class _ExerciseEditorState extends ConsumerState<ExerciseEditor> {
   final form = GlobalKey<FormState>();
   late final TextEditingController name, customEquipment;
   late String group, equipment, tracking, unit, image;
+  late String location, movement;
   late final Map<String, List<String>> regions;
   late final Set<String> secondary;
   String? pendingImage;
@@ -462,6 +538,8 @@ class _ExerciseEditorState extends ConsumerState<ExerciseEditor> {
   void initState() {
     super.initState();
     final row = widget.exercise ?? {};
+    location = exerciseLocation(row);
+    movement = row['movement_pattern'] as String? ?? '';
     name = TextEditingController(text: row['name'] as String?);
     final kit = _exerciseEquipmentName(row);
     equipment = exerciseEquipment.contains(kit) ? kit : 'Other';
@@ -572,6 +650,8 @@ class _ExerciseEditorState extends ConsumerState<ExerciseEditor> {
           'tracking_type': tracking,
           'unit': weighted ? unit : (old?['unit'] ?? 'bodyweight'),
           'image_asset': image,
+          'training_location': location,
+          'movement_pattern': movement.trim(),
         };
         if (id == null) {
           id = await t.insert('exercise_catalog', fields);
@@ -620,6 +700,17 @@ class _ExerciseEditorState extends ConsumerState<ExerciseEditor> {
                       : null,
                 ),
                 const SizedBox(height: 12),
+                _exerciseDropdown(
+                    'Training location',
+                    location,
+                    routineLocations,
+                    (value) => setState(() => location = value)),
+                TextFormField(
+                  initialValue: movement,
+                  decoration: const InputDecoration(
+                      labelText: 'Movement pattern (optional)'),
+                  onChanged: (value) => movement = value,
+                ),
                 _exerciseDropdown(
                     'Equipment',
                     equipment,

@@ -79,6 +79,10 @@ class _ManualWorkoutPageState extends ConsumerState<_ManualWorkoutPage> {
   late bool entire = widget.session?.row['manual_mode'] != 'selected';
   late String notes = widget.session?.row['notes'] as String? ?? '';
   late String location = widget.session?.row['location'] as String? ?? '';
+  late String trainingLocation = widget.session == null
+      ? 'gym'
+      : actualWorkoutLocation(widget.session!.row) ?? '';
+  late bool replaceGym = widget.session?.row['replaces_gym_template'] != null;
   late String minutes = widget.session?.row['duration_seconds'] == null
       ? ''
       : ((widget.session!.row['duration_seconds'] as int) ~/ 60).toString();
@@ -140,6 +144,8 @@ class _ManualWorkoutPageState extends ConsumerState<_ManualWorkoutPage> {
         routineId: routineId,
         exercises: entire ? null : performed,
         location: location,
+        trainingLocation: trainingLocation.isEmpty ? null : trainingLocation,
+        replaceScheduledGym: replaceGym,
         notes: notes,
         durationSeconds: duration == null ? null : duration * 60,
         estimated: estimated,
@@ -188,10 +194,16 @@ class _ManualWorkoutPageState extends ConsumerState<_ManualWorkoutPage> {
         savedRoutine: widget.session!.row['name'] as String,
       for (final row in store.rows('workout_templates'))
         if (assignedExercises.contains(row['id']) &&
+            (trainingLocation.isEmpty ||
+                locationIncludes(routineLocation(row), trainingLocation)) &&
             row['id'] != widget.session?.row['template'])
           row['id'].toString(): row['name'] as String,
     };
-    final exercises = plan(store);
+    final exercises =
+        routines.containsKey(routine) ? plan(store) : <(int, RowData)>[];
+    final gymScheduled = day == today
+        ? store.scheduledRoutine(DateTime.now().weekday, 'gym') != null
+        : store.pref('gym_schedule_$day', '').startsWith('training:');
     final performed = exercises
         .where((item) => entire || selected.contains(item.$1))
         .toList();
@@ -216,10 +228,41 @@ class _ManualWorkoutPageState extends ConsumerState<_ManualWorkoutPage> {
                       firstDate: DateTime(1900),
                       lastDate: DateTime.now(),
                     );
-                    if (date != null && mounted)
-                      setState(() => day = dayKey(date));
+                    if (date != null && mounted) {
+                      setState(() {
+                        day = dayKey(date);
+                        replaceGym = false;
+                      });
+                    }
                   },
           ),
+          _exerciseDropdown('Training location', trainingLocation, {
+            if (widget.session != null) '': 'Unspecified',
+            ...trainingLocations,
+          }, (value) {
+            if (saving || value == trainingLocation) return;
+            setState(() {
+              trainingLocation = value;
+              replaceGym = false;
+              if (routine != savedRoutine) {
+                final scheduled =
+                    store.scheduledRoutine(DateTime.parse(day).weekday, value);
+                routine =
+                    value.isEmpty ? '' : scheduled?['id']?.toString() ?? '';
+                selected.clear();
+                sets.clear();
+              }
+            });
+          }),
+          if (trainingLocation == 'home' && (gymScheduled || replaceGym))
+            SwitchListTile(
+              contentPadding: EdgeInsets.zero,
+              title: const Text(
+                  'Complete this in place of my scheduled gym workout'),
+              value: replaceGym,
+              onChanged:
+                  saving ? null : (value) => setState(() => replaceGym = value),
+            ),
           _exerciseDropdown('Workout routine',
               routines.containsKey(routine) ? routine : '', routines, (value) {
             if (saving || value == routine) return;
@@ -237,7 +280,7 @@ class _ManualWorkoutPageState extends ConsumerState<_ManualWorkoutPage> {
             enabled: !saving,
             onChanged: (value) => location = value,
             decoration:
-                const InputDecoration(labelText: 'Workout location (optional)'),
+                const InputDecoration(labelText: 'Venue name (optional)'),
           ),
           if (exercises.isNotEmpty) ...[
             RadioListTile<bool>(

@@ -60,8 +60,8 @@ Widget? _homeGym(BuildContext c, Store store, DateTime now, VoidCallback? onGym)
   final sessions = store.rows('workout_sessions');
   final active = sessions.where(isActiveWorkout).lastOrNull;
   final assignment = schedule.where((row) => row['weekday'] == now.weekday).firstOrNull;
-  final routine = store.rows('workout_templates')
-      .where((row) => row['id'] == assignment?['template']).firstOrNull;
+  final routine = store.scheduledRoutine(now.weekday, 'gym') ??
+      store.scheduledRoutine(now.weekday, 'home');
   final completed = sessions.where((row) => isCompletedWorkout(row) && row['day'] == dayKey(now)).toList()
     ..sort((a, b) => (b['id'] as int).compareTo(a['id'] as int));
   final latest = completed.firstOrNull;
@@ -72,14 +72,14 @@ Widget? _homeGym(BuildContext c, Store store, DateTime now, VoidCallback? onGym)
       (assignment?['rest'] == 1 ? 'Rest day' : 'No workout assigned')),
     if (completed.isNotEmpty)
       Text('${completed.length} workout${completed.length == 1 ? '' : 's'} completed today'),
-    if (active != null || routine != null)
+    if (active != null || store.rows('workout_templates').isNotEmpty)
       FilledButton.icon(
         onPressed: () => guard(c, () async {
           if (onGym != null) onGym();
           if (active != null) {
             await open<void>(c, WorkoutSessionPage(active['id']));
-          } else if (routine != null) {
-            await startWorkout(c, store, routine);
+          } else {
+            await startWorkout(c, store);
           }
         }),
         icon: const Icon(Icons.play_arrow),

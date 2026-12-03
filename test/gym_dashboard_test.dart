@@ -330,6 +330,8 @@ void main() {
     }
 
     await tapVisible(find.text('Start workout'));
+    await tapVisible(find.text('Gym'));
+    await tapVisible(find.text('Start workout'));
     expect(find.text('Workflow press'), findsOneWidget);
     await tapVisible(find.widgetWithText(TextButton, 'Edit set').first);
     final fields = find.byType(TextFormField);
@@ -444,7 +446,8 @@ void main() {
     await tester.tap(find.text('Progress'));
     await tester.pumpAndSettle();
     expect(find.text('Exercise progress'), findsOneWidget);
-    await tester.ensureVisible(find.text('Find an exercise'));
+    await tester.scrollUntilVisible(find.text('Find an exercise'), 150,
+        scrollable: find.byType(Scrollable).first);
     await tester.tap(find.text('Find an exercise'));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'bench');

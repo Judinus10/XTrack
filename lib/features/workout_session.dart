@@ -444,6 +444,7 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
     final id = item?['exercise'] as int?;
     final sets = session.forExercise(id);
     final skipped = item?['skipped'] == 1;
+    final replaced = item?['replaced_by'] != null;
     final image = exercise['image_asset'] as String?;
     final prior = data.history
         .where((row) => row.forExercise(id).any(isCompletedWorkoutSet))
@@ -461,7 +462,7 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
       body: SafeArea(
           child: feed([
         panel(c, [
-          Text(session.row['day'] as String),
+          Text('${session.row['day']} · ${_workoutLocationLabel(session.row)}'),
           ValueListenableBuilder<int>(
               valueListenable: clock,
               builder: (_, now, __) => Text(
@@ -542,12 +543,23 @@ class _WorkoutSessionState extends ConsumerState<WorkoutSessionPage> {
                       ? null
                       : () => select(order[index + 1]),
                   child: const Text('Next')),
-              TextButton(
+              if (!replaced)
+                TextButton(
+                    onPressed: busy
+                        ? null
+                        : () => _run(() =>
+                            records.select(session.id, id, skipped: !skipped)),
+                    child: Text(skipped ? 'Unskip exercise' : 'Skip exercise')),
+              if (!replaced)
+                TextButton.icon(
                   onPressed: busy
                       ? null
                       : () => _run(() =>
-                          records.select(session.id, id, skipped: !skipped)),
-                  child: Text(skipped ? 'Unskip exercise' : 'Skip exercise')),
+                          _replaceActiveExercise(c, store, session, item!)),
+                  icon: const Icon(Icons.swap_horiz),
+                  label: const Text('Replace exercise'),
+                ),
+              if (replaced) const Text('Replaced in this workout'),
             ]),
             for (final set in sets)
               Builder(builder: (_) {

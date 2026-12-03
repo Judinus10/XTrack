@@ -90,10 +90,9 @@ void main() {
       'completed_at': start + 1000,
       'details': '{"rest_seconds":45}',
     });
-    await store.refresh();
-    final oldSession = store.rows('workout_sessions').single;
-    final oldSets = store.rows('workout_sets');
-    final oldExercises = store.rows('workout_session_exercises');
+    final oldSession = (await db.query('workout_sessions')).single;
+    final oldSets = await db.query('workout_sets');
+    final oldExercises = await db.query('workout_session_exercises');
     await db.close();
 
     db = await open(schemaVersion);
@@ -104,7 +103,11 @@ void main() {
     for (final entry in oldSession.entries) {
       expect(upgradedSession[entry.key], entry.value, reason: entry.key);
     }
-    expect(store.rows('workout_session_exercises'), oldExercises);
+    expect(
+        store
+            .rows('workout_session_exercises')
+            .map((row) => {...row}..remove('replaced_by')),
+        oldExercises);
     expect(store.rows('workout_sets').map((row) => {...row}..remove('manual')),
         oldSets);
     expect(store.rows('workout_templates').single['banner_asset'],
@@ -277,11 +280,15 @@ void main() {
     await tester.pumpAndSettle();
     expect(save().onPressed, isNotNull);
     final details = find.text('Detailed sets (optional)');
-    await tester.ensureVisible(details);
+    await tester.scrollUntilVisible(details, 150,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
     await tester.tap(details.hitTestable());
     await tester.pumpAndSettle();
     final addSet = find.text('Add completed set');
-    await tester.ensureVisible(addSet);
+    await tester.scrollUntilVisible(addSet, 150,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
     await tester.tap(addSet.hitTestable());
     await tester.pumpAndSettle();
     await tester.enterText(find.widgetWithText(TextFormField, 'Reps'), '8');

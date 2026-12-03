@@ -14,6 +14,7 @@ part 'measurement_records.dart';
 part 'exercise_seed.dart';
 part 'workout_records.dart';
 part 'manual_workouts.dart';
+part 'training_locations.dart';
 
 final storeProvider = ChangeNotifierProvider<Store>(
     (ref) => throw StateError('Store not initialized'));
@@ -44,6 +45,7 @@ const tables = [
   'milestones',
   'settings',
   'exercise_catalog',
+  'exercise_alternatives',
   'workout_templates',
   'template_exercises',
   'workout_sessions',
@@ -52,7 +54,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 17;
+const schemaVersion = 18;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -233,8 +235,11 @@ class Store extends ChangeNotifier {
       'target_regions',
       'secondary_groups',
       'aliases',
-      'tracking_type'
+      'tracking_type',
+      'training_location',
+      'movement_pattern'
     ],
+    'exercise_alternatives': ['exercise', 'alternative'],
     'workout_templates': [
       'id',
       'name',
@@ -243,7 +248,8 @@ class Store extends ChangeNotifier {
       'created',
       'description',
       'muscle_groups',
-      'estimated_minutes'
+      'estimated_minutes',
+      'training_location'
     ],
     'template_exercises': [
       'id',
@@ -279,7 +285,9 @@ class Store extends ChangeNotifier {
       'manual_mode',
       'location',
       'duration_seconds',
-      'duration_estimated'
+      'duration_estimated',
+      'training_location',
+      'replaces_gym_template'
     ],
     'workout_session_exercises': [
       'id',
@@ -287,7 +295,8 @@ class Store extends ChangeNotifier {
       'exercise',
       'position',
       'snapshot',
-      'skipped'
+      'skipped',
+      'replaced_by'
     ],
     'workout_sets': [
       'id',
@@ -315,7 +324,13 @@ class Store extends ChangeNotifier {
       'extra',
       'notes'
     ],
-    'workout_schedule': ['weekday', 'template', 'rest']
+    'workout_schedule': [
+      'weekday',
+      'template',
+      'rest',
+      'home_template',
+      'home_rest'
+    ]
   };
 
   static const _workoutTables = [
@@ -559,6 +574,13 @@ class Store extends ChangeNotifier {
 
   static Future<void> _migrateWorkoutTables(DatabaseExecutor db,
       {bool manualWorkouts = true}) async {
+    const locationFields = {
+      'workout_templates': ['training_location'],
+      'workout_sessions': ['training_location', 'replaces_gym_template'],
+      'workout_session_exercises': ['replaced_by'],
+      'workout_schedule': ['home_template', 'home_rest'],
+    };
+    var preserveLocations = false;
     final rowsByTable = <String, List<Map<String, Object?>>>{};
     for (final table in _workoutTables) {
       final records = <String, Map<String, Object?>>{};
@@ -579,7 +601,15 @@ class Store extends ChangeNotifier {
             .rawQuery('SELECT rowid AS "__xtrack_rowid", * FROM $qualified');
         for (final sourceRow in sourceRows) {
           final normalized = _normalizeWorkoutRow(table, sourceRow);
-          normalized['__present'] = _workoutPresentFields(table, sourceRow);
+          final present = _workoutPresentFields(table, sourceRow);
+          for (final column in locationFields[table] ?? const <String>[]) {
+            if (sourceRow.containsKey(column)) {
+              normalized[column] = sourceRow[column];
+              present.add(column);
+              preserveLocations = true;
+            }
+          }
+          normalized['__present'] = present;
           final key = _workoutRecordKey(table, normalized);
           final existing = records[key];
           if (existing == null) {
@@ -722,6 +752,7 @@ class Store extends ChangeNotifier {
       )
     ''');
 
+    if (preserveLocations) await _applyAsset(db, 18, repairOnly: true);
     for (final table in _workoutTables) {
       for (final row in rowsByTable[table]!) {
         final values = Map<String, Object?>.from(row)..remove('__present');
@@ -1326,10 +1357,13 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17]
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
                 .contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
+        if (backup['version'] < 18 && records is Map) {
+          records['exercise_alternatives'] = [];
+        }
         if (backup['version'] == 3 && records is Map) {
           records['custom_reminders'] = [];
           records['measurements'] = [];

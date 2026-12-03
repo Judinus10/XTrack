@@ -8,6 +8,8 @@ class ManualWorkoutInput {
     this.sets = const {},
     this.notes = '',
     this.location = '',
+    this.trainingLocation,
+    this.replaceScheduledGym = false,
     this.durationSeconds,
     this.estimated = false,
   });
@@ -18,6 +20,8 @@ class ManualWorkoutInput {
   final Set<int>? exercises;
   final Map<int, List<ManualWorkoutSet>> sets;
   final String notes, location;
+  final String? trainingLocation;
+  final bool replaceScheduledGym;
   final int? durationSeconds;
   final bool estimated;
 }
@@ -96,6 +100,14 @@ extension ManualWorkoutRecords on WorkoutRecords {
               .firstOrNull;
       if (routine == null)
         throw StateError('Select an existing workout routine.');
+      if (input.trainingLocation != null &&
+          (!trainingLocations.containsKey(input.trainingLocation) ||
+              (!useSavedRoutine &&
+                  !locationIncludes(
+                      routineLocation(routine), input.trainingLocation!)))) {
+        throw StateError(
+            'Choose a routine available at this training location.');
+      }
       final exercises = useSavedRoutine
           ? await t.query('workout_session_exercises',
               where: 'session=?',
@@ -145,6 +157,14 @@ extension ManualWorkoutRecords on WorkoutRecords {
             : routine['estimated_minutes'],
         'notes': input.notes.trim(),
         'location': input.location.trim(),
+        'training_location': input.trainingLocation,
+        'replaces_gym_template': input.replaceScheduledGym &&
+                original?['day'] == input.day &&
+                input.trainingLocation == 'home' &&
+                original?['replaces_gym_template'] != null
+            ? original!['replaces_gym_template']
+            : await _gymRoutineReplaced(
+                t, date, input.trainingLocation, input.replaceScheduledGym),
         'manual_mode': input.exercises == null ? 'entire' : 'selected',
         'duration_seconds': input.durationSeconds,
         'duration_estimated':
