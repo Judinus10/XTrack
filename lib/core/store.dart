@@ -9,6 +9,7 @@ import 'metrics.dart';
 import 'vault.dart';
 import 'alarms.dart';
 part 'demo.dart';
+part 'exercise_seed.dart';
 
 final storeProvider = ChangeNotifierProvider<Store>(
     (ref) => throw StateError('Store not initialized'));
@@ -47,7 +48,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 13;
+const schemaVersion = 14;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -218,7 +219,14 @@ class Store extends ChangeNotifier {
       'guide_asset',
       'archived',
       'muscle_group',
-      'image_asset'
+      'image_asset',
+      'catalog_key',
+      'built_in',
+      'favourite',
+      'target_regions',
+      'secondary_groups',
+      'aliases',
+      'tracking_type'
     ],
     'workout_templates': [
       'id',
@@ -237,7 +245,8 @@ class Store extends ChangeNotifier {
       'position',
       'target_sets',
       'target_reps',
-      'target_load'
+      'target_load',
+      'rest_seconds'
     ],
     'workout_sessions': [
       'id',
@@ -414,10 +423,11 @@ class Store extends ChangeNotifier {
       if (v == 10) continue;
       await _applyAsset(db, v, repairOnly: true);
     }
-    await _applyAsset(db, schemaVersion);
     if (await _workoutSchemaNeedsRepair(db)) {
       await _migrateWorkoutTables(db);
     }
+    await _applyAsset(db, schemaVersion);
+    await _seedExerciseCatalog(db);
     if (!scheduleExisted && !scheduleBackupExists) {
       await _migrateWorkoutSchedule(db);
     }
@@ -586,6 +596,7 @@ class Store extends ChangeNotifier {
         target_sets INTEGER NOT NULL DEFAULT 3 CHECK(target_sets BETWEEN 1 AND 20),
         target_reps INTEGER NOT NULL DEFAULT 10 CHECK(target_reps BETWEEN 1 AND 100),
         target_load INTEGER NOT NULL DEFAULT 0 CHECK(target_load>=0),
+        rest_seconds INTEGER NOT NULL DEFAULT 90 CHECK(rest_seconds>=0),
         UNIQUE(template,exercise)
       )
     ''');
@@ -709,6 +720,7 @@ class Store extends ChangeNotifier {
           'target_sets': integer(['target_sets', 'sets']) ?? 3,
           'target_reps': integer(['target_reps', 'reps']) ?? 10,
           'target_load': integer(['target_load', 'load']) ?? 0,
+          'rest_seconds': integer(['rest_seconds']) ?? 90,
         };
       case 'workout_sessions':
         final day = value(['day', 'date'])?.toString();
@@ -827,6 +839,7 @@ class Store extends ChangeNotifier {
           if (has(['target_sets', 'sets'])) 'target_sets',
           if (has(['target_reps', 'reps'])) 'target_reps',
           if (has(['target_load', 'load'])) 'target_load',
+          if (has(['rest_seconds'])) 'rest_seconds',
         };
       case 'workout_sessions':
         return {
@@ -905,10 +918,8 @@ class Store extends ChangeNotifier {
         in sql.split(';').map((s) => s.trim()).where((s) => s.isNotEmpty)) {
       final upper = stmt.toUpperCase();
       if (repairOnly) {
-        final replayableInsert = (version == 3 &&
-                upper.startsWith('INSERT OR IGNORE INTO HABIT_SCHEDULES')) ||
-            (version == 9 &&
-                upper.startsWith('INSERT OR IGNORE INTO EXERCISE_CATALOG'));
+        final replayableInsert = version == 3 &&
+            upper.startsWith('INSERT OR IGNORE INTO HABIT_SCHEDULES');
         if ((upper.startsWith('INSERT ') ||
                 upper.startsWith('INSERT OR ') ||
                 upper.startsWith('DELETE ')) &&
