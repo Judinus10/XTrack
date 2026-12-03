@@ -78,14 +78,14 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell>{
   int index=2;
   // Keep Dashboard in the middle: it is the app's primary landing point.
-  static const titles=['Finance','Planner','Dashboard','Personal','More'];
-  static const symbols=[Icons.account_balance_wallet_outlined,Icons.calendar_month_outlined,Icons.home_outlined,Icons.person_outline,Icons.more_horiz];
+  static const titles=['Finance','Planner','Dashboard','Gym','More'];
+  static const symbols=[Icons.account_balance_wallet_outlined,Icons.calendar_month_outlined,Icons.home_outlined,Icons.fitness_center_outlined,Icons.more_horiz];
   DateTime selected=DateTime.now();
   @override Widget build(BuildContext c)=>Scaffold(
     appBar:AppBar(title:Text(titles[index],style:const TextStyle(fontWeight:FontWeight.w800)),actions:[
       IconButton(tooltip:'Search',onPressed:()=>open(c,const SearchRecords()),icon:const Icon(Icons.search)),
       IconButton(tooltip:'Reminders',onPressed:()=>open(c,const ReminderPage()),icon:const Icon(Icons.notifications_none))]),
-    body:SafeArea(child:IndexedStack(index:index,children:[const Finance(),Planner(selected,(d)=>setState(()=>selected=d)),const Dashboard(),const LifeHub(),const MoreHub()])),
+    body:SafeArea(child:IndexedStack(index:index,children:[const Finance(),Planner(selected,(d)=>setState(()=>selected=d)),const Dashboard(),const GymDashboard(),const MoreHub()])),
     floatingActionButton:index==4?null:FloatingActionButton.small(tooltip:'Quick Add',onPressed:()=>addMenu(c,index,selected),child:const Icon(Icons.add)),
     bottomNavigationBar:NavigationBar(selectedIndex:index,onDestinationSelected:(i)=>setState(()=>index=i),destinations:[
       for(var i=0;i<titles.length;i++)NavigationDestination(icon:Icon(symbols[i]),label:titles[i])]));
