@@ -786,7 +786,7 @@ class LifeHub extends ConsumerWidget {
                   children: [
                 const Text('Height'),
                 Text(
-                    '${s.pref('height', '—')} ${s.pref('height', '—') == '—' ? '' : 'cm'}',
+                    s.latestBodyHeight == null ? '—' : _bodyValue(s, 'height', s.latestBodyHeight!),
                     style: Theme.of(c)
                         .textTheme
                         .titleLarge

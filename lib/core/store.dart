@@ -8,7 +8,9 @@ import 'package:sqflite_sqlcipher/sqflite.dart';
 import 'metrics.dart';
 import 'vault.dart';
 import 'alarms.dart';
+import 'body_measurements.dart';
 part 'demo.dart';
+part 'measurement_records.dart';
 part 'exercise_seed.dart';
 part 'workout_records.dart';
 
@@ -49,7 +51,7 @@ const tables = [
   'body_measurements',
   'workout_schedule'
 ];
-const schemaVersion = 15;
+const schemaVersion = 16;
 
 class Store extends ChangeNotifier {
   late Database db;
@@ -106,7 +108,7 @@ class Store extends ChangeNotifier {
     for (var v = from + 1; v <= to; v++) {
       if (v == 10) {
         await _migrateWorkoutTables(db);
-      } else if (v != 15) {
+      } else if (v != 15 || to == 15) {
         await _applyAsset(db, v, repairOnly: v == 9 && to >= 14);
       }
     }
@@ -299,7 +301,9 @@ class Store extends ChangeNotifier {
       'left_arm',
       'right_arm',
       'shoulder',
-      'thigh'
+      'thigh',
+      'extra',
+      'notes'
     ],
     'workout_schedule': ['weekday', 'template', 'rest']
   };
@@ -1096,7 +1100,8 @@ class Store extends ChangeNotifier {
   Future<void> resumed() {
     final job = _pending.then((_) async {
       await refresh();
-      if (pref('notifications', '0') == '1') await sync();
+      if (pref('notifications', '0') == '1' ||
+          pref('body_notify', '0') == '1') await sync();
     });
     _pending = job.catchError((Object _) {});
     return job;
@@ -1246,7 +1251,7 @@ class Store extends ChangeNotifier {
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
         if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+            ![3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]
                 .contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];

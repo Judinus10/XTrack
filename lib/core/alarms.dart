@@ -7,6 +7,7 @@ import 'package:flutter/widgets.dart';
 import 'store.dart';
 import 'metrics.dart';
 import 'vault.dart';
+import 'body_measurements.dart';
 
 @pragma('vm:entry-point')
 Future<void> snoozeAction(NotificationResponse response) async {
@@ -27,15 +28,25 @@ Future<void> snoozeAction(NotificationResponse response) async {
 }
 class Alarms {
   final plugin=FlutterLocalNotificationsPlugin();
+  Future<void> _pendingSync = Future.value();
   Future<void> init() async {
     zones.initializeTimeZones();
     await plugin.initialize(const InitializationSettings(android:AndroidInitializationSettings('ic_reminder')),onDidReceiveBackgroundNotificationResponse:snoozeAction,onDidReceiveNotificationResponse:snoozeAction);
   }
   Future<bool> permission() async =>
     await plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>()?.requestNotificationsPermission() ?? false;
-  Future<void> sync(Map<String,List<RowData>> data, bool enabled) async {
+  Future<void> sync(Map<String,List<RowData>> data, bool enabled) {
+    final job = _pendingSync.then((_) => _sync(data, enabled));
+    _pendingSync = job.catchError((Object _) {});
+    return job;
+  }
+
+  Future<void> _sync(Map<String,List<RowData>> data, bool enabled) async {
     await plugin.cancelAll();
-    if(!enabled) return;
+    String pref(String key) => data['settings']!
+        .where((row) => row['key'] == key).firstOrNull?['value'] ?? '';
+    final bodyEnabled = pref('body_notify') == '1';
+    if (!enabled && !bodyEnabled) return;
     final android=plugin.resolvePlatformSpecificImplementation<AndroidFlutterLocalNotificationsPlugin>();
     if(await android?.areNotificationsEnabled()==false){
       throw StateError('Notifications are blocked in Android settings.');
@@ -48,17 +59,29 @@ class Alarms {
     const details=NotificationDetails(android:AndroidNotificationDetails('xtrack_reminders','Tracker reminders',importance:Importance.high,priority:Priority.high));
     final snooze=data['settings']!.where((r)=>r['key']=='snooze').firstOrNull?['value']??'10';
     final actionable=NotificationDetails(android:AndroidNotificationDetails('xtrack_actions','Actionable reminders',importance:Importance.high,priority:Priority.high,actions:[AndroidNotificationAction('later$snooze','Snooze $snooze min')]));
+    Future<void> once(int id,String title,String body,String day,int minute,{int? custom})async{
+      final d=DateTime.parse(day);
+      final at=tz.TZDateTime(zone,d.year,d.month,d.day,minute~/60,minute%60);
+      if(at.isAfter(now))await plugin.zonedSchedule(id,title,body,at,custom==null?details:actionable,payload:custom==null?null:jsonEncode([id,title,body,'custom_reminders',custom]),androidScheduleMode:AndroidScheduleMode.inexactAllowWhileIdle);
+    }
+    if (bodyEnabled) {
+      final interval = measurementInterval(pref('body_interval'));
+      final minute = measurementMinute(pref('body_minute'));
+      final due = nextMeasurementDay(
+          latestMeasurementDay(measurementSessions(data)), interval);
+      if (due != null) {
+        final fire = measurementReminderDay(due, interval, minute, now);
+        await once(1900000000, 'Body measurements due',
+            'Open Gym or Personal to record your measurements.', dayKey(fire), minute);
+      }
+    }
+    if (!enabled) return;
     for(final r in data['snoozes']!){
       final at=tz.TZDateTime.fromMillisecondsSinceEpoch(zone,r['fire']);
       if(!at.isAfter(now))continue;
       final owner=data[r['owner']]?.where((v)=>v['id']==r['ownerId']).firstOrNull;
       if(owner==null||owner['archived']==1||owner['completed']!=null)continue;
       await plugin.zonedSchedule(1100000000+(r['id'] as int),r['title'],r['body'],at,actionable,androidScheduleMode:AndroidScheduleMode.inexactAllowWhileIdle,payload:jsonEncode([r['id'],r['title'],r['body'],r['owner'],r['ownerId']]));
-    }
-    Future<void> once(int id,String title,String body,String day,int minute,{int? custom})async{
-      final d=DateTime.parse(day);
-      final at=tz.TZDateTime(zone,d.year,d.month,d.day,minute~/60,minute%60);
-      if(at.isAfter(now))await plugin.zonedSchedule(id,title,body,at,custom==null?details:actionable,payload:custom==null?null:jsonEncode([id,title,body,'custom_reminders',custom]),androidScheduleMode:AndroidScheduleMode.inexactAllowWhileIdle);
     }
     for(final a in data['accounts']!){
       if(a['type']=='Fixed deposit' && a['archived']==0 && a['maturity']!=null)await once(500000000+a['id'] as int,'Fixed deposit matures today','Open Finance to review the deposit.',a['maturity'],a['maturityMinute']);

@@ -1124,19 +1124,19 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
 
     final tabs = Padding(
       padding: const EdgeInsets.only(bottom: 12),
-      child: SingleChildScrollView(
-        scrollDirection: Axis.horizontal,
-        child: SegmentedButton<int>(
-          segments: const [
-            ButtonSegment(value: 0, label: Text('Workout')),
-            ButtonSegment(value: 1, label: Text('Exercises')),
-            ButtonSegment(value: 2, label: Text('History')),
-            ButtonSegment(value: 3, label: Text('Progress')),
-          ],
-          selected: {section},
-          showSelectedIcon: false,
-          onSelectionChanged: (v) => setState(() => section = v.first),
-        ),
+      child: Wrap(
+        spacing: 8,
+        children: [
+          for (final (index, title) in const [
+            'Workout', 'Exercises', 'History', 'Progress', 'Measurements',
+          ].indexed)
+            ChoiceChip(
+              label: Text(title),
+              selected: section == index,
+              showCheckmark: false,
+              onSelected: (_) => setState(() => section = index),
+            ),
+        ],
       ),
     );
     final navigation = _recoveredImagePath == null
@@ -1155,6 +1155,7 @@ class _GymDashboardState extends ConsumerState<GymDashboard> {
             ]),
             tabs,
           ]);
+    if (section == 4) return MeasurementDashboard(header: navigation);
     if (section == 1) return ExerciseLibrary(header: navigation);
     if (section == 3) return GymProgress(header: navigation);
     if (section == 2) return GymHistory(header: navigation);
