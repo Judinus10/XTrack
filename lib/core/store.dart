@@ -1,4 +1,5 @@
 import 'dart:collection' show IterableExtensions;
+import 'dart:async';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -50,11 +51,13 @@ const schemaVersion = 8;
 
 class Store extends ChangeNotifier {
   late Database db;
+  bool _databaseOpened = false;
   final alarms = Alarms();
   Map<String, List<RowData>> data = {};
   List<RowData> ledger = [];
   bool hasPin = false, bio = false;
   String? reminderError;
+  String? integrityError;
   Future<void> _pending = Future.value();
   Future<void> init() async {
     try {
@@ -70,16 +73,23 @@ class Store extends ChangeNotifier {
           onCreate: (d, v) => migrate(d, 0, v),
           onUpgrade: migrate,
           onOpen: repair);
+      _databaseOpened = true;
       hasPin = await Vault.storage.containsKey(key: 'pin');
       bio = await Vault.storage.read(key: 'bio') == '1';
       await refresh();
-      try {
-        await alarms.init();
-        await sync();
-      } catch (e) {
-        reminderError = e.toString();
-      }
+      unawaited(_verifyDatabaseIntegrity());
+      unawaited(Future<void>.delayed(Duration.zero, _initializeAlarms));
     } catch (error, stackTrace) {
+      if (_databaseOpened) {
+        await _verifyDatabaseIntegrity();
+        try {
+          await db.close();
+          _databaseOpened = false;
+        } catch (closeError, closeStackTrace) {
+          debugPrint(
+              'XTrack database close after initialization failure failed: $closeError\n$closeStackTrace');
+        }
+      }
       debugPrint('XTrack database initialization failed: $error\n$stackTrace');
       Error.throwWithStackTrace(error, stackTrace);
     }
@@ -89,16 +99,110 @@ class Store extends ChangeNotifier {
     for (var v = from + 1; v <= to; v++) {
       await _applyAsset(db, v);
     }
+    if (from < 8 && to >= 8) await _migrateWorkoutSchedule(db);
     if (to >= schemaVersion) await _repairSchema(db);
   }
 
-  static Future<void> repair(Database db) =>
-      db.transaction((txn) => _repairSchema(txn));
+  static Future<void> _migrateWorkoutSchedule(DatabaseExecutor db) async {
+    final templateTable = await db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workout_templates'");
+    if (templateTable.isEmpty) return;
+    final columns = await db.rawQuery('PRAGMA table_info(workout_templates)');
+    if (!columns.any((row) => row['name'] == 'weekday')) {
+      await db
+          .execute('ALTER TABLE workout_templates ADD COLUMN weekday INTEGER');
+      return;
+    }
+    await db.execute('''
+      INSERT OR IGNORE INTO workout_schedule(weekday,template,rest)
+      SELECT weekday,id,0 FROM workout_templates
+      WHERE weekday BETWEEN 1 AND 7
+      ORDER BY id
+    ''');
+  }
+
+  Future<void> _verifyDatabaseIntegrity() async {
+    try {
+      final result = await db.rawQuery('PRAGMA quick_check');
+      final messages = result.map((row) => row.values.join(': ')).toList();
+      if (messages.length != 1 || messages.single != 'ok') {
+        throw StateError('PRAGMA quick_check: ${messages.join('; ')}');
+      }
+      final foreignKeys = await db.rawQuery('PRAGMA foreign_key_check');
+      if (foreignKeys.isNotEmpty) {
+        throw StateError(
+            'PRAGMA foreign_key_check found ${foreignKeys.length} violation(s): $foreignKeys');
+      }
+      integrityError = null;
+    } catch (error, stackTrace) {
+      integrityError = error.toString();
+      debugPrint('XTrack database integrity check failed: $error\n$stackTrace');
+    }
+  }
+
+  Future<void> _initializeAlarms() async {
+    try {
+      await alarms.init();
+      await sync();
+    } catch (error, stackTrace) {
+      reminderError = error.toString();
+      debugPrint('XTrack reminder initialization failed: $error\n$stackTrace');
+      notifyListeners();
+    }
+  }
+
+  static Future<void> repair(Database db) async {
+    if (await _schemaNeedsRepair(db)) {
+      await db.transaction((txn) => _repairSchema(txn));
+    }
+  }
+
+  static Future<bool> _schemaNeedsRepair(DatabaseExecutor db) async {
+    final existingTables =
+        (await db.rawQuery("SELECT name FROM sqlite_master WHERE type='table'"))
+            .map((row) => row['name'] as String)
+            .toSet();
+    if (!tables.every(existingTables.contains)) return true;
+
+    const requiredColumns = <String, List<String>>{
+      'transactions': ['minute'],
+      'accounts': ['maturity', 'maturityMinute', 'expected', 'started', 'bank'],
+      'goals': ['baseline'],
+      'custom_reminders': ['days'],
+      'tasks': ['startMinute', 'endMinute', 'stage', 'project'],
+      'workout_templates': [
+        'weekday',
+        'description',
+        'muscle_groups',
+        'estimated_minutes'
+      ],
+    };
+    for (final entry in requiredColumns.entries) {
+      final columns = (await db.rawQuery('PRAGMA table_info(${entry.key})'))
+          .map((row) => row['name'])
+          .toSet();
+      if (!entry.value.every(columns.contains)) return true;
+    }
+    return false;
+  }
+
   static Future<void> _repairSchema(DatabaseExecutor db) async {
     for (var v = 1; v < schemaVersion; v++) {
       await _applyAsset(db, v, repairOnly: true);
     }
     await _applyAsset(db, schemaVersion);
+    await _ensureWorkoutWeekdayColumn(db);
+  }
+
+  static Future<bool> _ensureWorkoutWeekdayColumn(DatabaseExecutor db) async {
+    final tables = await db.rawQuery(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='workout_templates'");
+    if (tables.isEmpty) return false;
+    final columns = await db.rawQuery('PRAGMA table_info(workout_templates)');
+    if (columns.any((row) => row['name'] == 'weekday')) return true;
+    await db
+        .execute('ALTER TABLE workout_templates ADD COLUMN weekday INTEGER');
+    return false;
   }
 
   static Future<void> _applyAsset(DatabaseExecutor db, int version,
@@ -376,8 +480,7 @@ class Store extends ChangeNotifier {
               (until == null || (r['day'] as String).compareTo(until) <= 0))
           .fold<int>(0, (n, r) => n + (r['delta'] as int));
   Future<void> restore(dynamic backup) => write((t) async {
-        if (backup is! Map ||
-            ![3, 4, 5, 6, 7, 8].contains(backup['version']))
+        if (backup is! Map || ![3, 4, 5, 6, 7, 8].contains(backup['version']))
           throw const FormatException('Unsupported backup version');
         final records = backup['data'];
         if (backup['version'] == 3 && records is Map) {

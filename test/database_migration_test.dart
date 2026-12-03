@@ -30,6 +30,7 @@ void main() {
         "SELECT name FROM sqlite_master WHERE type='table'",
       );
       expect(created.map((row) => row['name']), containsAll(tables));
+      expect(await db.query('workout_schedule'), isEmpty);
 
       final columns = await db.rawQuery('PRAGMA table_info(body_measurements)');
       expect(
@@ -118,6 +119,74 @@ void main() {
       }
     } finally {
       await directory.delete(recursive: true);
+    }
+  });
+
+  test('upgrade from a workout schema without weekday preserves routines',
+      () async {
+    final db = await factory.openDatabase(inMemoryDatabasePath);
+    try {
+      await db.execute('''
+        CREATE TABLE workout_templates(
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          banner_asset TEXT NOT NULL DEFAULT '',
+          created INTEGER NOT NULL
+        )
+      ''');
+      await db.execute(
+          'CREATE TABLE user_records(id INTEGER PRIMARY KEY, value TEXT)');
+      await db.insert('workout_templates', {
+        'id': 42,
+        'name': 'Unscheduled routine',
+        'banner_asset': 'local-image.jpg',
+        'created': 123,
+      });
+      await db.insert('user_records', {'id': 7, 'value': 'keep'});
+
+      await Store.migrate(db, 7, schemaVersion);
+
+      final routine =
+          (await db.query('workout_templates', where: 'id=?', whereArgs: [42]))
+              .single;
+      expect(routine['name'], 'Unscheduled routine');
+      expect(routine['banner_asset'], 'local-image.jpg');
+      expect(routine['created'], 123);
+      expect(routine['weekday'], isNull);
+      expect(await db.query('workout_schedule'), isEmpty);
+      expect((await db.query('user_records')).single['value'], 'keep');
+    } finally {
+      await db.close();
+    }
+  });
+
+  test('upgrade copies only existing weekday assignments into schedule',
+      () async {
+    final db = await factory.openDatabase(inMemoryDatabasePath);
+    try {
+      await db.execute('''
+        CREATE TABLE workout_templates(
+          id INTEGER PRIMARY KEY,
+          name TEXT NOT NULL,
+          weekday INTEGER NOT NULL,
+          banner_asset TEXT NOT NULL DEFAULT '',
+          created INTEGER NOT NULL
+        )
+      ''');
+      await db.insert('workout_templates', {
+        'id': 12,
+        'name': 'Monday routine',
+        'weekday': 1,
+        'created': 123,
+      });
+
+      await Store.migrate(db, 7, schemaVersion);
+
+      expect(await db.query('workout_schedule'), [
+        {'weekday': 1, 'template': 12, 'rest': 0}
+      ]);
+    } finally {
+      await db.close();
     }
   });
 

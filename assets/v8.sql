@@ -8,5 +8,3 @@ CREATE TABLE IF NOT EXISTS workout_schedule(
   PRIMARY KEY(weekday),
   FOREIGN KEY(template) REFERENCES workout_templates(id) ON DELETE SET NULL
 );
-INSERT OR IGNORE INTO workout_schedule(weekday,template,rest)
-SELECT weekday,id,0 FROM workout_templates;
